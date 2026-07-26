@@ -14,6 +14,9 @@ build/
 # ADB Tools (binary files)
 resources/platform-tools/
 
+# Scrcpy - Keep in Git for deployment
+# resources/scrcpy/ is now tracked for production use
+
 # Logs
 *.log
 npm-debug.log*

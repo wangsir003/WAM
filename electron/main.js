@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, nativeImage } from 'electron';
 import { spawn, exec } from 'child_process';
 import { createHash } from 'crypto';
 import { readFile, readdir, stat, writeFile, mkdir, unlink } from 'fs/promises';
@@ -9,6 +9,7 @@ import { dirname } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
 import { promisify } from 'util';
+import AppInfoParser from 'app-info-parser';
 
 const execAsync = promisify(exec);
 
@@ -20,6 +21,7 @@ let logcatProcess = null; // 存储 logcat 进程
 let captureLogProcess = null; // 存储日志抓取进程
 let captureLogStream = null; // 存储日志文件写入流
 let claudeWindows = {}; // 存储 Claude PowerShell 窗口的进程 ID，按项目路径索引
+let scrcpyProcesses = {}; // 存储 scrcpy 进程，按设备 ID 索引
 
 // ==================== ADB 路径管理 ====================
 function getBuiltinAdbPath() {
@@ -33,6 +35,41 @@ function getBuiltinAdbPath() {
     // 打包后：从 resources 目录
     return join(process.resourcesPath, 'platform-tools', 'adb.exe');
   }
+}
+
+// ==================== Scrcpy 路径管理 ====================
+function getBuiltinScrcpyPath() {
+  const isDev = !app.isPackaged;
+
+  if (isDev) {
+    // 开发环境：从项目的 resources 目录
+    // 先尝试 v4.1，如果不存在则回退到 v2.7
+    const v41Path = join(process.cwd(), 'resources', 'scrcpy', 'scrcpy-win64-v4.1', 'scrcpy.exe');
+    const v27Path = join(process.cwd(), 'resources', 'scrcpy', 'scrcpy-win64-v2.7', 'scrcpy.exe');
+
+    if (existsSync(v41Path)) {
+      return v41Path;
+    } else if (existsSync(v27Path)) {
+      return v27Path;
+    }
+    return v41Path; // 默认返回 v4.1 路径
+  } else {
+    // 打包后：从 resources 目录
+    const v41Path = join(process.resourcesPath, 'scrcpy', 'scrcpy-win64-v4.1', 'scrcpy.exe');
+    const v27Path = join(process.resourcesPath, 'scrcpy', 'scrcpy-win64-v2.7', 'scrcpy.exe');
+
+    if (existsSync(v41Path)) {
+      return v41Path;
+    } else if (existsSync(v27Path)) {
+      return v27Path;
+    }
+    return v41Path; // 默认返回 v4.1 路径
+  }
+}
+
+function getBuiltinScrcpyDir() {
+  const scrcpyPath = getBuiltinScrcpyPath();
+  return dirname(scrcpyPath);
 }
 
 // 检查系统是否已配置 ADB
@@ -300,14 +337,16 @@ ipcMain.handle('select-apk-file', async () => {
   return result.filePaths[0];
 });
 
-// 3. 解析项目信息（Git + 包名）
+// 3. 解析项目信息（Git + 包名 + 图标 + 应用名）
 ipcMain.handle('parse-project-info', async (event, projectPath) => {
   const result = {
     path: projectPath,
     name: basename(projectPath),
     gitRemote: null,
     gitBranch: null,
-    packageName: null
+    packageName: null,
+    appName: null,
+    appIcon: null
   };
 
   try {
@@ -328,6 +367,17 @@ ipcMain.handle('parse-project-info', async (event, projectPath) => {
     console.log('包名提取失败:', error.message);
   }
 
+  try {
+    // 提取应用名称和图标
+    const appInfo = await extractAppInfo(projectPath);
+    if (appInfo) {
+      result.appName = appInfo.appName;
+      result.appIcon = appInfo.appIcon;
+    }
+  } catch (error) {
+    console.log('应用信息提取失败:', error.message);
+  }
+
   return result;
 });
 
@@ -336,11 +386,37 @@ ipcMain.handle('get-adb-devices', async () => {
   try {
     const output = await executeCommand('adb', ['devices', '-l']);
     const devices = parseAdbDevices(output);
-    return { success: true, devices };
+
+    // 异步获取每个设备的电池信息
+    const devicesWithBattery = await Promise.all(
+      devices.map(async (device) => {
+        const battery = await getDeviceBattery(device.id);
+        return {
+          ...device,
+          battery: battery.level,
+          isCharging: battery.isCharging
+        };
+      })
+    );
+
+    return { success: true, devices: devicesWithBattery };
   } catch (error) {
     return {
       success: false,
       error: 'ADB 未找到或未正确配置。请确保 Android SDK 已安装并配置环境变量。'
+    };
+  }
+});
+
+// 获取当前页面结构信息
+ipcMain.handle('get-page-structure', async (event, deviceId) => {
+  try {
+    const pageInfo = await getCurrentPageInfo(deviceId);
+    return { success: true, data: pageInfo };
+  } catch (error) {
+    return {
+      success: false,
+      error: '获取页面信息失败: ' + error.message
     };
   }
 });
@@ -601,12 +677,268 @@ function parseAdbDevices(output) {
       devices.push({
         id,
         model,
-        status: 'online'
+        status: 'online',
+        battery: null // 将异步获取电池信息
       });
     }
   }
 
   return devices;
+}
+
+// 获取设备电池信息
+async function getDeviceBattery(deviceId) {
+  try {
+    const output = await executeCommand('adb', ['-s', deviceId, 'shell', 'dumpsys', 'battery']);
+
+    // 解析电池电量
+    const levelMatch = output.match(/level:\s*(\d+)/);
+    const level = levelMatch ? parseInt(levelMatch[1]) : null;
+
+    // 解析充电状态
+    const statusMatch = output.match(/status:\s*(\d+)/);
+    const isCharging = statusMatch && parseInt(statusMatch[1]) === 2; // 2 = Charging
+
+    return {
+      level,
+      isCharging
+    };
+  } catch (error) {
+    console.log(`获取设备 ${deviceId} 电池信息失败:`, error.message);
+    return { level: null, isCharging: false };
+  }
+}
+
+// 检查并授予 Android 权限
+async function checkAndGrantPermissions(deviceId) {
+  try {
+    // 检查是否需要授予权限
+    // 1. 检查 DUMP 权限
+    const dumpCheck = await executeCommand('adb', [
+      '-s', deviceId,
+      'shell',
+      'pm',
+      'list',
+      'packages',
+      '-e',
+      'com.android.shell'
+    ]);
+
+    if (!dumpCheck.includes('com.android.shell')) {
+      console.log('需要授予 DUMP 权限');
+    }
+
+    // 2. 授予读取窗口内容的权限
+    try {
+      await executeCommand('adb', [
+        '-s', deviceId,
+        'shell',
+        'settings',
+        'put',
+        'secure',
+        'enabled_accessibility_services',
+        'com.android.shell/.BugreportWarningActivity'
+      ]);
+      console.log('已尝试授予辅助功能权限');
+    } catch (error) {
+      console.log('授予辅助功能权限失败（可能已有权限）:', error.message);
+    }
+
+    return { success: true };
+  } catch (error) {
+    console.log('检查权限失败:', error.message);
+    return { success: false, error: error.message };
+  }
+}
+
+// 获取当前页面信息（Activity、Fragment、Dialog 等）
+async function getCurrentPageInfo(deviceId) {
+  try {
+    // 先尝试授予必要的权限
+    await checkAndGrantPermissions(deviceId);
+
+    const result = {
+      packageName: null,
+      activity: null,
+      activityStack: [],  // 新增：Activity 栈
+      fragments: [],
+      dialogs: [],
+      windowInfo: null,
+      viewHierarchy: null,
+      intentInfo: null
+    };
+
+    // 1. 使用 dumpsys activity activities 获取完整的 Activity 栈
+    const activitiesOutput = await executeCommand('adb', [
+      '-s', deviceId,
+      'shell',
+      'dumpsys',
+      'activity',
+      'activities'
+    ]);
+
+    // 解析完整的 Activity 栈（从底到顶）
+    // 匹配所有 ActivityRecord
+    const activityRegex = /ActivityRecord\{[^\s]+\s+\S+\s+([^\s]+)\s+/g;
+    let activityMatch;
+    const foundActivities = [];
+
+    while ((activityMatch = activityRegex.exec(activitiesOutput)) !== null) {
+      const activityStr = activityMatch[1];
+      if (activityStr && activityStr.includes('/')) {
+        foundActivities.push(activityStr);
+      }
+    }
+
+    // 去重并保留顺序
+    const uniqueActivities = [...new Set(foundActivities)];
+    result.activityStack = uniqueActivities;
+
+    // 设置当前 Activity（栈顶，即最后一个）
+    if (uniqueActivities.length > 0) {
+      result.activity = uniqueActivities[uniqueActivities.length - 1];
+      result.packageName = result.activity.split('/')[0];
+    }
+
+    // 备选：使用 mResumedActivity
+    if (!result.activity) {
+      const resumedMatch = activitiesOutput.match(/mResumedActivity:\s*ActivityRecord\{[^\s]+\s+\S+\s+([^\s]+)\s+/);
+      if (resumedMatch) {
+        const activityStr = resumedMatch[1];
+        result.activity = activityStr;
+        if (activityStr.includes('/')) {
+          result.packageName = activityStr.split('/')[0];
+        }
+      }
+    }
+
+    // 2. 获取详细的 Activity 信息（用于 Fragment 和 Intent）
+    if (result.packageName) {
+      try {
+        const topOutput = await executeCommand('adb', [
+          '-s', deviceId,
+          'shell',
+          'dumpsys',
+          'activity',
+          result.packageName
+        ]);
+
+        // 解析 Fragment 信息
+        const fragmentRegex = /Fragment\{[^}]*\s+([a-zA-Z0-9_.]+Fragment[a-zA-Z0-9_]*)[^}]*\}/g;
+        let fragmentMatch;
+        const foundFragments = new Set();
+
+        while ((fragmentMatch = fragmentRegex.exec(topOutput)) !== null) {
+          const fragmentClass = fragmentMatch[1];
+          if (!foundFragments.has(fragmentClass)) {
+            foundFragments.add(fragmentClass);
+            result.fragments.push(fragmentClass);
+          }
+        }
+
+        // 解析 Intent 信息
+        const intentMatch = topOutput.match(/Intent\s*\{([^}]+)\}/);
+        if (intentMatch) {
+          result.intentInfo = intentMatch[1].trim();
+        }
+
+        // 解析 Dialog 信息
+        const dialogRegex = /(Dialog|BottomSheet|PopupWindow)[^{]*\{([^}]+)\}/gi;
+        let dialogMatch;
+        while ((dialogMatch = dialogRegex.exec(topOutput)) !== null) {
+          result.dialogs.push({
+            type: dialogMatch[1],
+            info: dialogMatch[2].trim()
+          });
+        }
+      } catch (error) {
+        console.log('获取详细 Activity 信息失败:', error.message);
+      }
+    }
+
+    // 3. 获取 Window 信息
+    try {
+      const windowOutput = await executeCommand('adb', [
+        '-s', deviceId,
+        'shell',
+        'dumpsys',
+        'window',
+        'windows'
+      ]);
+
+      // 解析当前聚焦的窗口
+      const focusedWindowMatch = windowOutput.match(/mCurrentFocus=Window\{[^\s]+\s+\S+\s+([^\}]+)\}/);
+      if (focusedWindowMatch) {
+        result.windowInfo = focusedWindowMatch[1].trim();
+      }
+    } catch (error) {
+      console.log('获取 Window 信息失败:', error.message);
+    }
+
+    return result;
+  } catch (error) {
+    console.error(`获取设备 ${deviceId} 页面信息失败:`, error);
+    throw error;
+  }
+}
+
+// 解析 View 层级（改进版本）
+function parseViewHierarchy(xmlString) {
+  try {
+    // 清理 XML 字符串
+    const cleanXml = xmlString.replace(/^[^\<]*/, '').trim();
+
+    if (!cleanXml || !cleanXml.includes('<hierarchy')) {
+      console.log('无效的 XML 结构');
+      return null;
+    }
+
+    const nodes = [];
+    // 匹配所有 node 标签
+    const nodeRegex = /<node\s+([^>]+)>/g;
+    let match;
+    let count = 0;
+
+    while ((match = nodeRegex.exec(cleanXml)) !== null && count < 50) {
+      const attributes = match[1];
+
+      // 提取 class 属性
+      const classMatch = attributes.match(/class="([^"]+)"/);
+      if (!classMatch) continue;
+
+      // 提取 text 属性
+      const textMatch = attributes.match(/text="([^"]+)"/);
+
+      // 提取 resource-id 属性
+      const idMatch = attributes.match(/resource-id="([^"]+)"/);
+
+      // 提取 content-desc 属性
+      const descMatch = attributes.match(/content-desc="([^"]+)"/);
+
+      // 提取 bounds 属性
+      const boundsMatch = attributes.match(/bounds="([^"]+)"/);
+
+      const node = {
+        class: classMatch[1],
+        text: textMatch ? textMatch[1] : null,
+        id: idMatch ? idMatch[1] : null,
+        desc: descMatch ? descMatch[1] : null,
+        bounds: boundsMatch ? boundsMatch[1] : null
+      };
+
+      // 只添加有意义的节点（有文本、ID 或描述）
+      if (node.text || node.id || node.desc) {
+        nodes.push(node);
+        count++;
+      }
+    }
+
+    console.log(`解析到 ${nodes.length} 个 View 节点`);
+    return nodes.length > 0 ? nodes : null;
+  } catch (error) {
+    console.log('解析 View 层级失败:', error.message);
+    return null;
+  }
 }
 
 // 提取包名
@@ -650,6 +982,201 @@ async function extractPackageName(projectPath) {
   }
 
   throw new Error('无法提取包名');
+}
+
+// 提取应用信息（名称和图标）
+async function extractAppInfo(projectPath) {
+  try {
+    // 1. 首先尝试从已编译的 APK 提取
+    const debugApkDir = join(projectPath, 'app/build/outputs/apk/debug');
+    if (existsSync(debugApkDir)) {
+      try {
+        const apkPath = await findLatestApk(debugApkDir);
+        const appInfo = await extractAppInfoFromApk(apkPath);
+        if (appInfo) {
+          console.log('从 debug APK 提取应用信息成功');
+          return appInfo;
+        }
+      } catch (error) {
+        console.log('从 debug APK 提取失败:', error.message);
+      }
+    }
+
+    // 2. 尝试从 release APK 提取
+    const releaseApkDir = join(projectPath, 'app/build/outputs/apk/release');
+    if (existsSync(releaseApkDir)) {
+      try {
+        const apkPath = await findLatestApk(releaseApkDir);
+        const appInfo = await extractAppInfoFromApk(apkPath);
+        if (appInfo) {
+          console.log('从 release APK 提取应用信息成功');
+          return appInfo;
+        }
+      } catch (error) {
+        console.log('从 release APK 提取失败:', error.message);
+      }
+    }
+
+    // 3. 如果没有 APK，从资源文件中提取
+    console.log('未找到 APK，尝试从资源文件提取');
+    const result = { appName: null, appIcon: null };
+
+    // 3.1 从 AndroidManifest.xml 提取应用名
+    const manifestPath = join(projectPath, 'app/src/main/AndroidManifest.xml');
+    if (existsSync(manifestPath)) {
+      const manifestContent = await readFile(manifestPath, 'utf-8');
+
+      // 提取 android:label
+      const labelMatch = manifestContent.match(/android:label="([^"]+)"/);
+      if (labelMatch) {
+        let appName = labelMatch[1];
+
+        // 如果是资源引用 (@string/app_name)，尝试解析
+        if (appName.startsWith('@string/')) {
+          const stringKey = appName.replace('@string/', '');
+          appName = await extractStringResource(projectPath, stringKey) || appName;
+        }
+
+        result.appName = appName;
+        console.log('从 AndroidManifest.xml 提取应用名:', appName);
+      }
+
+      // 3.2 提取图标资源引用
+      const iconMatch = manifestContent.match(/android:icon="@([^"]+)"/);
+      if (iconMatch) {
+        const iconRef = iconMatch[1]; // 例如: "mipmap/ic_launcher"
+        console.log('图标资源引用:', iconRef);
+
+        // 尝试从资源目录提取图标
+        const iconData = await extractIconFromResources(projectPath, iconRef);
+        if (iconData) {
+          result.appIcon = iconData;
+          console.log('从资源文件提取图标成功');
+        }
+      }
+    }
+
+    if (result.appName || result.appIcon) {
+      return result;
+    }
+
+    console.log('无法提取应用信息');
+    return null;
+  } catch (error) {
+    console.error('提取应用信息失败:', error);
+    return null;
+  }
+}
+
+// 从资源目录提取图标
+async function extractIconFromResources(projectPath, iconRef) {
+  try {
+    // iconRef 格式: "mipmap/ic_launcher" 或 "drawable/ic_launcher"
+    const [resourceType, resourceName] = iconRef.split('/');
+
+    // 优先级: xhdpi > hdpi > mdpi > 其他
+    const densities = ['xhdpi', 'hdpi', 'mdpi', 'xxhdpi', 'xxxhdpi', 'ldpi'];
+    const extensions = ['.png', '.webp', '.jpg', '.jpeg'];
+
+    for (const density of densities) {
+      const resDir = join(projectPath, `app/src/main/res/${resourceType}-${density}`);
+
+      for (const ext of extensions) {
+        const iconPath = join(resDir, resourceName + ext);
+
+        if (existsSync(iconPath)) {
+          console.log('找到图标文件:', iconPath);
+
+          // 读取图标文件并转为 Base64
+          const iconBuffer = await readFile(iconPath);
+          const mimeType = ext === '.webp' ? 'image/webp' :
+                          ext === '.png' ? 'image/png' : 'image/jpeg';
+          const base64 = iconBuffer.toString('base64');
+
+          return `data:${mimeType};base64,${base64}`;
+        }
+      }
+    }
+
+    // 如果没有找到带密度的目录，尝试不带密度的
+    const resDir = join(projectPath, `app/src/main/res/${resourceType}`);
+    for (const ext of extensions) {
+      const iconPath = join(resDir, resourceName + ext);
+
+      if (existsSync(iconPath)) {
+        console.log('找到图标文件:', iconPath);
+
+        const iconBuffer = await readFile(iconPath);
+        const mimeType = ext === '.webp' ? 'image/webp' :
+                        ext === '.png' ? 'image/png' : 'image/jpeg';
+        const base64 = iconBuffer.toString('base64');
+
+        return `data:${mimeType};base64,${base64}`;
+      }
+    }
+
+    console.log('未找到图标文件');
+    return null;
+  } catch (error) {
+    console.error('提取图标失败:', error);
+    return null;
+  }
+}
+
+// 从 APK 文件提取应用信息
+async function extractAppInfoFromApk(apkPath) {
+  try {
+    const parser = new AppInfoParser(apkPath);
+    const result = await parser.parse();
+
+    if (!result) {
+      return null;
+    }
+
+    const appInfo = {
+      appName: result.application?.label?.[0] || result.label || null,
+      appIcon: null
+    };
+
+    // 提取图标 (Base64)
+    if (result.icon) {
+      try {
+        // 如果图标是 Buffer，转换为 Base64
+        if (Buffer.isBuffer(result.icon)) {
+          appInfo.appIcon = `data:image/png;base64,${result.icon.toString('base64')}`;
+        } else if (typeof result.icon === 'string' && result.icon.startsWith('data:')) {
+          // 如果已经是 data URL
+          appInfo.appIcon = result.icon;
+        }
+      } catch (iconError) {
+        console.log('图标转换失败:', iconError.message);
+      }
+    }
+
+    return appInfo;
+  } catch (error) {
+    console.error('解析 APK 失败:', error);
+    return null;
+  }
+}
+
+// 从 strings.xml 提取字符串资源
+async function extractStringResource(projectPath, stringKey) {
+  const stringsPath = join(projectPath, 'app/src/main/res/values/strings.xml');
+
+  if (!existsSync(stringsPath)) {
+    return null;
+  }
+
+  try {
+    const content = await readFile(stringsPath, 'utf-8');
+    const regex = new RegExp(`<string\\s+name="${stringKey}"[^>]*>([^<]+)</string>`);
+    const match = content.match(regex);
+    return match ? match[1].trim() : null;
+  } catch (error) {
+    console.log('读取 strings.xml 失败:', error.message);
+    return null;
+  }
 }
 
 // 查找最新的 APK
@@ -933,6 +1460,16 @@ app.on('before-quit', () => {
   for (const pid of Object.values(claudeWindows)) {
     try {
       process.kill(pid);
+    } catch (error) {
+      // 进程可能已经不存在
+    }
+  }
+  // 清理所有 scrcpy 进程
+  for (const process of Object.values(scrcpyProcesses)) {
+    try {
+      if (process && !process.killed) {
+        process.kill();
+      }
     } catch (error) {
       // 进程可能已经不存在
     }
@@ -1868,6 +2405,717 @@ ipcMain.handle('open-log-file', async (event, filePath) => {
     return { success: true };
   } catch (error) {
     console.error('打开日志文件失败:', error);
+    return {
+      success: false,
+      error: error.message
+    };
+  }
+});
+
+// ==================== QtScrcpy 投屏功能 ====================
+
+// 检查 scrcpy 是否可用
+async function checkScrcpyAvailable() {
+  // 首先尝试使用内置的 scrcpy
+  const builtinScrcpyPath = getBuiltinScrcpyPath();
+  if (existsSync(builtinScrcpyPath)) {
+    console.log('使用内置的 scrcpy:', builtinScrcpyPath);
+    return { available: true, path: builtinScrcpyPath, builtin: true };
+  }
+
+  // 如果内置的不存在，尝试系统 PATH 中的 scrcpy
+  try {
+    await executeCommand('scrcpy', ['--version']);
+    console.log('使用系统 PATH 中的 scrcpy');
+    return { available: true, path: 'scrcpy', builtin: false };
+  } catch (error) {
+    console.log('scrcpy 不可用:', error.message);
+    return { available: false };
+  }
+}
+
+// 19. 启动或恢复 scrcpy 投屏
+ipcMain.handle('start-scrcpy', async (event, deviceId) => {
+  try {
+    console.log('启动投屏，设备:', deviceId);
+
+    // 检查设备状态
+    try {
+      const devicesOutput = await executeCommand('adb', ['devices', '-l']);
+      const deviceLine = devicesOutput.split('\n').find(line => line.includes(deviceId));
+
+      if (deviceLine) {
+        if (deviceLine.includes('offline')) {
+          return {
+            success: false,
+            error: '设备处于离线状态\n\n请尝试以下操作：\n1. 拔掉 USB 线重新插入\n2. 在设备上重新授权 USB 调试\n3. 运行 adb kill-server && adb start-server\n\n详见 TROUBLESHOOTING.md'
+          };
+        }
+        if (deviceLine.includes('unauthorized')) {
+          return {
+            success: false,
+            error: '设备未授权\n\n请在设备上点击"允许 USB 调试"并勾选"始终允许这台计算机"'
+          };
+        }
+      }
+    } catch (error) {
+      console.log('检查设备状态失败:', error.message);
+    }
+
+    // 检查 scrcpy 是否可用
+    const scrcpyCheck = await checkScrcpyAvailable();
+    if (!scrcpyCheck.available) {
+      return {
+        success: false,
+        error: 'scrcpy 未找到\n\n如果问题持续，请访问 https://github.com/Genymobile/scrcpy/releases 下载安装'
+      };
+    }
+
+    const scrcpyCommand = scrcpyCheck.path;
+
+    // 检查该设备是否已有投屏窗口
+    if (scrcpyProcesses[deviceId] && !scrcpyProcesses[deviceId].killed) {
+      console.log('设备已有投屏窗口，尝试恢复到前台');
+
+      // 使用 PowerShell 查找并激活窗口
+      const activateScript = `
+$processId = ${scrcpyProcesses[deviceId].pid}
+$deviceId = "${deviceId}"
+
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public class ScrcpyWindow {
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc enumProc, IntPtr lParam);
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+}
+"@
+
+$targetHwnd = [IntPtr]::Zero
+
+[ScrcpyWindow]::EnumWindows({
+    param([IntPtr]$hwnd, [IntPtr]$lParam)
+
+    if (-not [ScrcpyWindow]::IsWindowVisible($hwnd)) {
+        return $true
+    }
+
+    [UInt32]$ownerPid = 0
+    [ScrcpyWindow]::GetWindowThreadProcessId($hwnd, [ref]$ownerPid) | Out-Null
+
+    if ([int]$ownerPid -eq $processId) {
+        $sb = New-Object System.Text.StringBuilder 512
+        [ScrcpyWindow]::GetWindowText($hwnd, $sb, 512) | Out-Null
+        $windowTitle = $sb.ToString()
+
+        if ($windowTitle -match "scrcpy" -or $windowTitle -match $deviceId) {
+            $script:targetHwnd = $hwnd
+            return $false
+        }
+    }
+
+    return $true
+}, [IntPtr]::Zero) | Out-Null
+
+if ($targetHwnd -ne [IntPtr]::Zero) {
+    if ([ScrcpyWindow]::IsIconic($targetHwnd)) {
+        [ScrcpyWindow]::ShowWindow($targetHwnd, 9) | Out-Null
+    }
+    Start-Sleep -Milliseconds 100
+    [ScrcpyWindow]::SetForegroundWindow($targetHwnd) | Out-Null
+    exit 0
+}
+
+exit 1
+`;
+
+      const scriptPath = join(CACHE_DIRS.temp, `activate-scrcpy-${deviceId}-${Date.now()}.ps1`);
+      await writeFile(scriptPath, activateScript, 'utf-8');
+
+      try {
+        await executeCommand('powershell', ['-ExecutionPolicy', 'Bypass', '-File', scriptPath]);
+        await unlink(scriptPath);
+
+        mainWindow.webContents.send('log-output', {
+          type: 'success',
+          data: `✓ 已恢复设备 ${deviceId} 的投屏窗口到前台\n`
+        });
+
+        return { success: true, reused: true };
+      } catch (error) {
+        console.log('无法激活窗口，可能窗口已关闭');
+        await unlink(scriptPath);
+        // 清理已失效的进程引用
+        delete scrcpyProcesses[deviceId];
+      }
+    }
+
+    mainWindow.webContents.send('log-output', {
+      type: 'stdout',
+      data: `\n正在启动设备 ${deviceId} 的投屏...\n`
+    });
+
+    // 启动新的 scrcpy 进程
+    // 使用常用参数：窗口标题、保持唤醒、关闭屏保
+    const scrcpyArgs = [
+      '-s', deviceId,
+      '--window-title', `scrcpy - ${deviceId}`,
+      '--stay-awake',
+      '--turn-screen-off',
+      '--power-off-on-close'
+    ];
+
+    // 如果使用内置的 scrcpy，设置工作目录和环境变量以确保能找到依赖文件
+    const spawnOptions = {
+      detached: false,
+      stdio: ['ignore', 'pipe', 'pipe'],  // 捕获输出以便调试
+      env: { ...process.env }
+    };
+
+    if (scrcpyCheck.builtin) {
+      spawnOptions.cwd = getBuiltinScrcpyDir();
+      // 将内置 scrcpy 目录添加到 PATH，以便找到 SDL2.dll 等依赖
+      const scrcpyDir = getBuiltinScrcpyDir();
+      spawnOptions.env.PATH = `${scrcpyDir};${process.env.PATH || ''}`;
+      console.log('使用内置 scrcpy，工作目录:', spawnOptions.cwd);
+    }
+
+    const scrcpyProcess = spawn(scrcpyCommand, scrcpyArgs, spawnOptions);
+
+    // 捕获标准输出和错误输出以便调试
+    scrcpyProcess.stdout.on('data', (data) => {
+      const output = data.toString();
+      console.log('scrcpy stdout:', output);
+      mainWindow.webContents.send('log-output', {
+        type: 'stdout',
+        data: output
+      });
+    });
+
+    scrcpyProcess.stderr.on('data', (data) => {
+      const output = data.toString();
+      console.log('scrcpy stderr:', output);
+      mainWindow.webContents.send('log-output', {
+        type: 'stderr',
+        data: output
+      });
+    });
+
+    // 存储进程引用
+    scrcpyProcesses[deviceId] = scrcpyProcess;
+
+    scrcpyProcess.on('close', (code) => {
+      console.log(`scrcpy 进程已关闭，设备: ${deviceId}, 退出码: ${code}`);
+      delete scrcpyProcesses[deviceId];
+
+      mainWindow.webContents.send('log-output', {
+        type: 'info',
+        data: `ⓘ 设备 ${deviceId} 的投屏窗口已关闭\n`
+      });
+    });
+
+    scrcpyProcess.on('error', (error) => {
+      console.error('scrcpy 启动失败:', error);
+      delete scrcpyProcesses[deviceId];
+
+      mainWindow.webContents.send('log-output', {
+        type: 'error',
+        data: `✗ 启动投屏失败: ${error.message}\n`
+      });
+    });
+
+    // 等待一小段时间确保进程启动
+    await new Promise(resolve => setTimeout(resolve, 500));
+
+    mainWindow.webContents.send('log-output', {
+      type: 'success',
+      data: `✓ 设备 ${deviceId} 的投屏已启动\n`
+    });
+
+    return { success: true, reused: false };
+  } catch (error) {
+    console.error('启动 scrcpy 失败:', error);
+
+    mainWindow.webContents.send('log-output', {
+      type: 'error',
+      data: `✗ 启动投屏失败: ${error.message}\n`
+    });
+
+    return {
+      success: false,
+      error: error.message
+    };
+  }
+});
+
+// 20. 停止指定设备的投屏
+ipcMain.handle('stop-scrcpy', async (event, deviceId) => {
+  try {
+    if (scrcpyProcesses[deviceId] && !scrcpyProcesses[deviceId].killed) {
+      scrcpyProcesses[deviceId].kill();
+      delete scrcpyProcesses[deviceId];
+
+      mainWindow.webContents.send('log-output', {
+        type: 'info',
+        data: `ⓘ 已停止设备 ${deviceId} 的投屏\n`
+      });
+
+      return { success: true };
+    }
+
+    return { success: false, error: '该设备没有正在运行的投屏' };
+  } catch (error) {
+    console.error('停止投屏失败:', error);
+    return {
+      success: false,
+      error: error.message
+    };
+  }
+});
+
+// 21. 检查设备是否正在投屏
+ipcMain.handle('check-scrcpy-status', async (event, deviceId) => {
+  const isRunning = scrcpyProcesses[deviceId] && !scrcpyProcesses[deviceId].killed;
+  return { isRunning };
+});
+
+// ==================== WiFi 投屏功能 ====================
+
+// 22. 启动 WiFi 投屏
+ipcMain.handle('start-wifi-scrcpy', async (event, deviceId) => {
+  try {
+    console.log('启动 WiFi 投屏，设备:', deviceId);
+
+    // 步骤 1: 检查设备连接状态（USB 或 WiFi）
+    let isConnected = false;
+    let connectionType = null; // 'usb' 或 'wifi'
+    let wifiAddress = null;
+
+    try {
+      const devicesOutput = await executeCommand('adb', ['devices', '-l']);
+      const deviceLines = devicesOutput.split('\n');
+
+      for (const line of deviceLines) {
+        // 检查 USB 连接
+        if (line.includes(deviceId) && !line.includes('offline') && !line.includes('unauthorized')) {
+          isConnected = true;
+          connectionType = 'usb';
+          console.log('设备通过 USB 连接');
+          break;
+        }
+
+        // 检查 WiFi 连接（格式：192.168.x.x:5555）
+        if (line.includes(':5555') && line.includes('device')) {
+          const match = line.match(/(\d+\.\d+\.\d+\.\d+):5555/);
+          if (match) {
+            wifiAddress = match[1] + ':5555';
+            isConnected = true;
+            connectionType = 'wifi';
+            console.log('设备已通过 WiFi 连接:', wifiAddress);
+            break;
+          }
+        }
+      }
+    } catch (error) {
+      console.log('检查设备连接失败:', error.message);
+    }
+
+    if (!isConnected) {
+      return {
+        success: false,
+        error: '设备未连接\n\n请先通过以下任一方式连接设备：\n1. USB 数据线连接（首次配置）\n2. 如果已配置过 WiFi，确保设备在线'
+      };
+    }
+
+    mainWindow.webContents.send('log-output', {
+      type: 'stdout',
+      data: `\n正在配置 WiFi 投屏...\n设备: ${deviceId}\n连接方式: ${connectionType === 'usb' ? 'USB' : 'WiFi'}\n`
+    });
+
+    // 如果已经是 WiFi 连接，直接启动投屏
+    if (connectionType === 'wifi' && wifiAddress) {
+      mainWindow.webContents.send('log-output', {
+        type: 'success',
+        data: `✓ 设备已通过 WiFi 连接: ${wifiAddress}\n`
+      });
+
+      // 检查是否已有投屏窗口
+      if (scrcpyProcesses[wifiAddress] && !scrcpyProcesses[wifiAddress].killed) {
+        console.log('WiFi 投屏窗口已存在，尝试恢复');
+
+        mainWindow.webContents.send('log-output', {
+          type: 'success',
+          data: `✓ 投屏窗口已存在，已恢复到前台\n`
+        });
+
+        return { success: true, wifiAddress: wifiAddress, reused: true };
+      }
+
+      // 直接启动 WiFi 投屏
+      const deviceIp = wifiAddress.replace(':5555', '');
+
+      const scrcpyCheck = await checkScrcpyAvailable();
+      if (!scrcpyCheck.available) {
+        return {
+          success: false,
+          error: 'scrcpy 未找到'
+        };
+      }
+
+      const scrcpyCommand = scrcpyCheck.path;
+      const scrcpyArgs = [
+        '-s', wifiAddress,
+        '--window-title', `scrcpy (WiFi) - ${deviceIp}`,
+        '--stay-awake'
+      ];
+
+      const spawnOptions = {
+        detached: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env }
+      };
+
+      if (scrcpyCheck.builtin) {
+        spawnOptions.cwd = getBuiltinScrcpyDir();
+        const scrcpyDir = getBuiltinScrcpyDir();
+        spawnOptions.env.PATH = `${scrcpyDir};${process.env.PATH || ''}`;
+      }
+
+      const scrcpyProcess = spawn(scrcpyCommand, scrcpyArgs, spawnOptions);
+      scrcpyProcesses[wifiAddress] = scrcpyProcess;
+
+      scrcpyProcess.stdout.on('data', (data) => {
+        const output = data.toString();
+        console.log('scrcpy stdout:', output);
+        mainWindow.webContents.send('log-output', {
+          type: 'stdout',
+          data: output
+        });
+      });
+
+      scrcpyProcess.stderr.on('data', (data) => {
+        const output = data.toString();
+        console.log('scrcpy stderr:', output);
+        mainWindow.webContents.send('log-output', {
+          type: 'stderr',
+          data: output
+        });
+      });
+
+      scrcpyProcess.on('close', (code) => {
+        console.log(`WiFi scrcpy 进程已关闭，地址: ${wifiAddress}, 退出码: ${code}`);
+        delete scrcpyProcesses[wifiAddress];
+
+        mainWindow.webContents.send('log-output', {
+          type: 'info',
+          data: `ⓘ WiFi 投屏窗口已关闭 (${wifiAddress})\n`
+        });
+      });
+
+      scrcpyProcess.on('error', (error) => {
+        console.error('WiFi scrcpy 启动失败:', error);
+        delete scrcpyProcesses[wifiAddress];
+
+        mainWindow.webContents.send('log-output', {
+          type: 'error',
+          data: `✗ WiFi 投屏启动失败: ${error.message}\n`
+        });
+      });
+
+      await new Promise(resolve => setTimeout(resolve, 1000));
+
+      mainWindow.webContents.send('log-output', {
+        type: 'success',
+        data: `✓ WiFi 投屏已启动\n\n💡 设备将通过 WiFi 继续投屏。\n`
+      });
+
+      return {
+        success: true,
+        wifiAddress: wifiAddress,
+        deviceIp: deviceIp,
+        message: `WiFi 投屏已启动\n\n设备通过 WiFi 连接: ${deviceIp}`
+      };
+    }
+
+    // 如果是 USB 连接，执行完整的 WiFi 配置流程
+    console.log('通过 USB 连接，开始配置 WiFi 投屏');
+
+    // 步骤 2: 获取设备 IP 地址
+    let deviceIp = null;
+    try {
+      mainWindow.webContents.send('log-output', {
+        type: 'stdout',
+        data: '正在获取设备 IP 地址...\n'
+      });
+
+      // 方法 1: 使用 ip route (不使用管道，直接处理输出)
+      try {
+        const ipOutput = await executeCommand('adb', [
+          '-s',
+          deviceId,
+          'shell',
+          'ip route'
+        ]);
+
+        console.log('ip route 完整输出:', ipOutput);
+
+        // 查找包含 wlan0 的行并提取 src 后的 IP
+        const lines = ipOutput.split('\n');
+        for (const line of lines) {
+          if (line.includes('wlan0')) {
+            const ipMatch = line.match(/src\s+(\d+\.\d+\.\d+\.\d+)/);
+            if (ipMatch) {
+              deviceIp = ipMatch[1];
+              console.log('设备 IP 地址 (方法1):', deviceIp);
+              break;
+            }
+          }
+        }
+      } catch (err) {
+        console.log('方法1失败:', err.message);
+      }
+
+      // 方法 2: 使用 ip addr show (备用)
+      if (!deviceIp) {
+        try {
+          const altIpOutput = await executeCommand('adb', [
+            '-s',
+            deviceId,
+            'shell',
+            'ip -f inet addr show wlan0'
+          ]);
+
+          console.log('ip addr 输出:', altIpOutput);
+
+          const altIpMatch = altIpOutput.match(/inet\s+(\d+\.\d+\.\d+\.\d+)/);
+          if (altIpMatch) {
+            deviceIp = altIpMatch[1];
+            console.log('设备 IP 地址 (方法2):', deviceIp);
+          }
+        } catch (err) {
+          console.log('方法2失败:', err.message);
+        }
+      }
+
+      // 方法 3: 使用 getprop (最后备用)
+      if (!deviceIp) {
+        try {
+          const propOutput = await executeCommand('adb', [
+            '-s',
+            deviceId,
+            'shell',
+            'getprop dhcp.wlan0.ipaddress'
+          ]);
+
+          console.log('getprop 输出:', propOutput);
+
+          const propIp = propOutput.trim();
+          if (propIp && propIp.match(/^\d+\.\d+\.\d+\.\d+$/)) {
+            deviceIp = propIp;
+            console.log('设备 IP 地址 (方法3):', deviceIp);
+          }
+        } catch (err) {
+          console.log('方法3失败:', err.message);
+        }
+      }
+    } catch (error) {
+      console.log('获取设备 IP 失败:', error.message);
+      mainWindow.webContents.send('log-output', {
+        type: 'error',
+        data: `获取 IP 失败: ${error.message}\n`
+      });
+    }
+
+    if (!deviceIp) {
+      return {
+        success: false,
+        error: '无法获取设备 IP 地址\n\n请确保：\n1. 设备已连接到 WiFi\n2. 设备和电脑在同一网络\n3. WiFi 网络允许设备间通信'
+      };
+    }
+
+    mainWindow.webContents.send('log-output', {
+      type: 'success',
+      data: `✓ 设备 IP: ${deviceIp}\n`
+    });
+
+    // 步骤 3: 启用设备的 TCP/IP 模式（端口 5555）
+    try {
+      mainWindow.webContents.send('log-output', {
+        type: 'stdout',
+        data: '正在启用设备 TCP/IP 模式...\n'
+      });
+
+      await executeCommand('adb', ['-s', deviceId, 'tcpip', '5555']);
+
+      mainWindow.webContents.send('log-output', {
+        type: 'success',
+        data: '✓ TCP/IP 模式已启用\n'
+      });
+
+      // 等待设备重启 ADB 服务
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    } catch (error) {
+      console.log('启用 TCP/IP 模式失败:', error.message);
+      return {
+        success: false,
+        error: '启用 TCP/IP 模式失败\n\n' + error.message
+      };
+    }
+
+    // 步骤 4: 通过 WiFi 连接设备
+    wifiAddress = `${deviceIp}:5555`;
+    try {
+      mainWindow.webContents.send('log-output', {
+        type: 'stdout',
+        data: `正在连接到 ${wifiAddress}...\n`
+      });
+
+      const connectOutput = await executeCommand('adb', ['connect', wifiAddress]);
+
+      if (!connectOutput.includes('connected') && !connectOutput.includes('already connected')) {
+        throw new Error('连接失败: ' + connectOutput);
+      }
+
+      mainWindow.webContents.send('log-output', {
+        type: 'success',
+        data: `✓ WiFi 连接成功: ${wifiAddress}\n`
+      });
+    } catch (error) {
+      console.log('WiFi 连接失败:', error.message);
+      return {
+        success: false,
+        error: `WiFi 连接失败\n\n${error.message}\n\n请确保设备和电脑在同一网络`
+      };
+    }
+
+    // 步骤 5: 启动投屏
+    const scrcpyCheck = await checkScrcpyAvailable();
+    if (!scrcpyCheck.available) {
+      return {
+        success: false,
+        error: 'scrcpy 未找到'
+      };
+    }
+
+    const scrcpyCommand = scrcpyCheck.path;
+    const scrcpyArgs = [
+      '-s', wifiAddress,
+      '--window-title', `scrcpy (WiFi) - ${deviceIp}`,
+      '--stay-awake'
+      // 注意：WiFi 投屏不使用 --turn-screen-off，因为用户可能需要看设备屏幕
+    ];
+
+    const spawnOptions = {
+      detached: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env }
+    };
+
+    if (scrcpyCheck.builtin) {
+      spawnOptions.cwd = getBuiltinScrcpyDir();
+      const scrcpyDir = getBuiltinScrcpyDir();
+      spawnOptions.env.PATH = `${scrcpyDir};${process.env.PATH || ''}`;
+    }
+
+    const scrcpyProcess = spawn(scrcpyCommand, scrcpyArgs, spawnOptions);
+
+    // 使用 WiFi 地址作为 key 存储进程
+    scrcpyProcesses[wifiAddress] = scrcpyProcess;
+
+    scrcpyProcess.stdout.on('data', (data) => {
+      const output = data.toString();
+      console.log('scrcpy stdout:', output);
+      mainWindow.webContents.send('log-output', {
+        type: 'stdout',
+        data: output
+      });
+    });
+
+    scrcpyProcess.stderr.on('data', (data) => {
+      const output = data.toString();
+      console.log('scrcpy stderr:', output);
+      mainWindow.webContents.send('log-output', {
+        type: 'stderr',
+        data: output
+      });
+    });
+
+    scrcpyProcess.on('close', (code) => {
+      console.log(`WiFi scrcpy 进程已关闭，地址: ${wifiAddress}, 退出码: ${code}`);
+      delete scrcpyProcesses[wifiAddress];
+
+      mainWindow.webContents.send('log-output', {
+        type: 'info',
+        data: `ⓘ WiFi 投屏窗口已关闭 (${wifiAddress})\n`
+      });
+    });
+
+    scrcpyProcess.on('error', (error) => {
+      console.error('WiFi scrcpy 启动失败:', error);
+      delete scrcpyProcesses[wifiAddress];
+
+      mainWindow.webContents.send('log-output', {
+        type: 'error',
+        data: `✗ WiFi 投屏启动失败: ${error.message}\n`
+      });
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 1000));
+
+    mainWindow.webContents.send('log-output', {
+      type: 'success',
+      data: `✓ WiFi 投屏已启动\n\n💡 提示：现在可以安全拔出 USB 数据线了！\n设备将通过 WiFi (${deviceIp}) 继续投屏。\n`
+    });
+
+    return {
+      success: true,
+      wifiAddress: wifiAddress,
+      deviceIp: deviceIp,
+      message: `WiFi 投屏已启动\n\n现在可以拔出 USB 数据线了！\n设备通过 WiFi 连接: ${deviceIp}`
+    };
+  } catch (error) {
+    console.error('WiFi 投屏失败:', error);
+
+    mainWindow.webContents.send('log-output', {
+      type: 'error',
+      data: `✗ WiFi 投屏失败: ${error.message}\n`
+    });
+
+    return {
+      success: false,
+      error: error.message
+    };
+  }
+});
+
+// 23. 断开 WiFi 连接
+ipcMain.handle('disconnect-wifi-adb', async (event, wifiAddress) => {
+  try {
+    // 停止投屏进程
+    if (scrcpyProcesses[wifiAddress] && !scrcpyProcesses[wifiAddress].killed) {
+      scrcpyProcesses[wifiAddress].kill();
+      delete scrcpyProcesses[wifiAddress];
+    }
+
+    // 断开 ADB WiFi 连接
+    await executeCommand('adb', ['disconnect', wifiAddress]);
+
+    mainWindow.webContents.send('log-output', {
+      type: 'info',
+      data: `ⓘ 已断开 WiFi 连接: ${wifiAddress}\n`
+    });
+
+    return { success: true };
+  } catch (error) {
+    console.error('断开 WiFi 连接失败:', error);
     return {
       success: false,
       error: error.message

@@ -54,5 +54,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   removeLogListener: () => {
     ipcRenderer.removeAllListeners('log-output');
-  }
+  },
+
+  // QtScrcpy 投屏
+  startScrcpy: (deviceId) => ipcRenderer.invoke('start-scrcpy', deviceId),
+  stopScrcpy: (deviceId) => ipcRenderer.invoke('stop-scrcpy', deviceId),
+  checkScrcpyStatus: (deviceId) => ipcRenderer.invoke('check-scrcpy-status', deviceId),
+
+  // WiFi 投屏
+  startWifiScrcpy: (deviceId) => ipcRenderer.invoke('start-wifi-scrcpy', deviceId),
+  disconnectWifiAdb: (wifiAddress) => ipcRenderer.invoke('disconnect-wifi-adb', wifiAddress),
+
+  // 获取页面结构
+  getPageStructure: (deviceId) => ipcRenderer.invoke('get-page-structure', deviceId)
 });

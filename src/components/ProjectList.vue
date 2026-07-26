@@ -1,21 +1,34 @@
 <template>
   <div class="project-list">
-    <a-list
+    <draggable
       v-if="projectStore.projects.length > 0"
-      :data-source="projectStore.projects"
-      size="small"
+      v-model="projectStore.projects"
+      item-key="id"
+      :animation="200"
+      handle=".drag-handle"
+      @end="onDragEnd"
+      class="draggable-list"
     >
-      <template #renderItem="{ item }">
-        <a-list-item
+      <template #item="{ element: item }">
+        <div
           :class="['project-item', { active: item.id === projectStore.selectedProjectId }]"
           @click="selectProject(item.id)"
           @contextmenu.prevent="(e) => showContextMenu(e, item)"
         >
           <div v-if="!collapsed" class="project-info">
             <div class="project-name">
-              <FolderOutlined v-if="!item.isApkOnly" />
-              <FileOutlined v-else />
-              {{ item.customName }}
+              <img v-if="item.appIcon" :src="item.appIcon" class="app-icon" />
+              <FolderOutlined v-else-if="!item.isApkOnly" class="project-icon-default" />
+              <FileOutlined v-else class="project-icon-default" />
+              <div class="name-wrapper">
+                <div class="custom-name">{{ item.customName }}</div>
+                <div v-if="item.appName && item.appName !== item.customName" class="app-name-subtitle">
+                  {{ item.appName }}
+                </div>
+              </div>
+              <span class="drag-handle" title="拖动排序">
+                <DragOutlined />
+              </span>
             </div>
             <div class="project-meta">
               <a-tag v-if="item.gitBranch" size="small" color="blue">
@@ -27,20 +40,24 @@
               </div>
             </div>
           </div>
-          <a-tooltip v-else :title="`${item.customName}${item.packageName ? '\n' + item.packageName : ''}`" placement="right">
+          <a-tooltip v-else :title="`${item.customName}${item.appName ? '\n' + item.appName : ''}${item.packageName ? '\n' + item.packageName : ''}`" placement="right">
             <div class="project-collapsed">
               <div class="project-icon">
-                <FolderOutlined v-if="!item.isApkOnly" />
+                <img v-if="item.appIcon" :src="item.appIcon" class="app-icon-small" />
+                <FolderOutlined v-else-if="!item.isApkOnly" />
                 <FileOutlined v-else />
               </div>
               <div class="project-folder-name">
                 {{ item.name }}
               </div>
+              <span class="drag-handle-small" title="拖动排序">
+                <DragOutlined />
+              </span>
             </div>
           </a-tooltip>
-        </a-list-item>
+        </div>
       </template>
-    </a-list>
+    </draggable>
 
     <a-empty
       v-else
@@ -58,6 +75,9 @@
       <div style="position: fixed; left: 0; top: 0; width: 0; height: 0;" />
       <template #overlay>
         <a-menu @click="handleContextMenuClick">
+          <a-menu-item key="refresh">
+            <ReloadOutlined /> 刷新项目信息
+          </a-menu-item>
           <a-menu-item key="rename">
             <EditOutlined /> 重命名
           </a-menu-item>
@@ -96,9 +116,12 @@ import {
   BranchesOutlined,
   EditOutlined,
   FolderOpenOutlined,
-  DeleteOutlined
+  DeleteOutlined,
+  ReloadOutlined,
+  DragOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
+import draggable from 'vuedraggable';
 
 defineProps({
   collapsed: Boolean
@@ -133,6 +156,9 @@ function handleContextMenuClick({ key }) {
   if (!project) return;
 
   switch (key) {
+    case 'refresh':
+      refreshProjectInfo(project);
+      break;
     case 'rename':
       newProjectName.value = project.customName;
       renameModalVisible.value = true;
@@ -156,6 +182,28 @@ function handleContextMenuClick({ key }) {
   }
 
   contextMenuVisible.value = false;
+}
+
+async function refreshProjectInfo(project) {
+  try {
+    message.loading({ content: '正在刷新项目信息...', key: 'refresh' });
+
+    // 重新解析项目信息
+    const projectInfo = await window.electronAPI.parseProjectInfo(project.path);
+
+    // 更新项目信息
+    projectStore.updateProject(project.id, {
+      packageName: projectInfo.packageName,
+      appName: projectInfo.appName,
+      appIcon: projectInfo.appIcon,
+      gitBranch: projectInfo.gitBranch,
+      gitRemote: projectInfo.gitRemote
+    });
+
+    message.success({ content: '项目信息已刷新', key: 'refresh' });
+  } catch (error) {
+    message.error({ content: '刷新失败: ' + error.message, key: 'refresh' });
+  }
 }
 
 function handleRename() {
@@ -188,6 +236,13 @@ function getShortName(name) {
   // 如果是中文或其他，取前2个字符
   return name.substring(0, 2);
 }
+
+// 拖拽结束处理
+function onDragEnd() {
+  // 保存新的排序
+  projectStore.saveProjectOrder();
+  message.success('项目顺序已更新');
+}
 </script>
 
 <style scoped>
@@ -196,11 +251,19 @@ function getShortName(name) {
   overflow-y: auto;
 }
 
+.draggable-list {
+  width: 100%;
+}
+
 .project-item {
   padding: 12px 16px;
   cursor: pointer;
   transition: all 0.3s;
   border-left: 3px solid transparent;
+  list-style: none;
+  background: #141414;
+  margin-bottom: 4px;
+  border-radius: 4px;
 }
 
 .project-item:hover {
@@ -210,6 +273,55 @@ function getShortName(name) {
 .project-item.active {
   background: rgba(24, 144, 255, 0.15);
   border-left-color: #1890ff;
+}
+
+/* 拖拽手柄 - 放在右侧 */
+.drag-handle {
+  cursor: grab;
+  color: rgba(255, 255, 255, 0.3);
+  margin-left: auto;
+  padding: 4px 8px;
+  font-size: 16px;
+  transition: color 0.3s;
+  flex-shrink: 0;
+}
+
+.drag-handle:hover {
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+}
+
+.drag-handle-small {
+  cursor: grab;
+  color: rgba(255, 255, 255, 0.3);
+  font-size: 12px;
+  position: absolute;
+  bottom: 4px;
+  right: 4px;
+  z-index: 1;
+  padding: 2px;
+}
+
+.drag-handle-small:hover {
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.drag-handle-small:active {
+  cursor: grabbing;
+}
+
+/* 拖拽时的样式 */
+.sortable-ghost {
+  opacity: 0.5;
+  background: rgba(24, 144, 255, 0.2);
+}
+
+.sortable-drag {
+  opacity: 0.8;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
 }
 
 .project-info {
@@ -223,6 +335,40 @@ function getShortName(name) {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.name-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.custom-name {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.app-name-subtitle {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.55);
+  font-weight: 400;
+}
+
+.app-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.app-icon-small {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  object-fit: cover;
 }
 
 .project-meta {

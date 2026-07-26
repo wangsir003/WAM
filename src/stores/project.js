@@ -89,6 +89,11 @@ export const useProjectStore = defineStore('project', () => {
     isRunning.value = running;
   }
 
+  // 保存项目排序
+  function saveProjectOrder() {
+    saveToStorage();
+  }
+
   // 持久化
   function saveToStorage() {
     localStorage.setItem('wam_projects', JSON.stringify(projects.value));
@@ -125,6 +130,7 @@ export const useProjectStore = defineStore('project', () => {
     setDevices,
     toggleDevice,
     clearSelectedDevices,
-    setRunning
+    setRunning,
+    saveProjectOrder
   };
 });
