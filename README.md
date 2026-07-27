@@ -1,148 +1,171 @@
 # WAM - Windows Android-project Manager
 
-> 专为 Android 开发者设计的桌面端应用
+> 专为 Android 开发者设计的桌面端应用，提升开发效率的一站式工具
 
-## 技术栈
+## ✨ 核心功能
 
-- **Electron** - 桌面应用框架
-- **Vue 3** - 前端框架 (Composition API)
-- **Vite** - 构建工具
-- **Ant Design Vue** - UI 组件库
-- **Pinia** - 状态管理
+### 📱 项目与应用管理
+- **智能项目扫描** - 自动解析 Android 项目（包名、Git 信息）
+- **APK 导入支持** - 支持单体 APK 文件管理
+- **应用快捷操作** - 一键清缓存、强杀进程、卸载应用
+- **日志抓取增强** - 支持选择任意已安装应用抓取日志，无需选择项目
 
-## 核心功能
+### 🔧 设备管理与调试
+- **多设备操作** - 同时管理多台 Android 设备
+- **实时设备监控** - 自动检测设备连接状态
+- **页面结构分析** - 一键查看设备当前页面的 UI 层级结构
+- **USB & WiFi 投屏** - 集成 Scrcpy 和 QtScrcpy 双投屏方案
+  - **Scrcpy** - 轻量级命令行投屏，低延迟
+  - **QtScrcpy** v3.3.3 - 功能丰富的图形化投屏工具，支持录屏、截图、文件传输
 
-### 1. 项目管理
-- 扫描并解析 Android 项目（自动提取包名、Git 信息）
-- 导入单体 APK 文件
-- 项目列表管理（重命名、删除、打开文件夹）
+### ⚡ 编译与部署
+- **一键编译安装** - Gradle 自动编译 + 多设备批量安装
+- **智能 APK 选择** - 支持选择任意 APK 文件安装到设备
+- **实时日志反馈** - 流式显示编译/安装进度，智能高亮关键信息
 
-### 2. 设备管理
-- 自动检测 ADB 连接的设备
-- 多设备选择支持
-- 实时设备状态显示
+### 🎯 开发体验亮点
+- ✅ **零配置启动** - 内置 ADB、Scrcpy、QtScrcpy 工具，开箱即用
+- ✅ **智能 ADB 检测** - 优先使用系统 ADB，自动降级到内置版本
+- ✅ **跨电脑迁移** - 复制项目即可在新环境运行，无需重新配置
+- ✅ **现代化界面** - 基于 Ant Design Vue 的直观操作界面
 
-### 3. 一键编译与安装
-- Gradle 自动编译（assembleDebug）
-- 编译成功后自动安装到选中设备
-- 支持选择任意 APK 文件安装
-
-### 4. 应用管理
-- 一键清理应用缓存
-- 一键强杀应用进程
-- 一键卸载应用
-
-### 5. 实时日志控制台
-- 流式显示编译/安装日志
-- 智能日志高亮（成功/失败/警告）
-- 自动滚动与暂停功能
-
-## 快速开始
+## 🚀 快速开始
 
 ### 环境要求
 
 - Node.js >= 16
 - Windows 10/11
+- **无需安装 Android SDK**（已内置 ADB、Scrcpy、QtScrcpy）
 
-**注意：** 应用已内置 ADB 工具，无需单独安装 Android SDK！
-
-### 安装依赖
+### 安装运行
 
 ```bash
-cd WAM
+# 1. 安装依赖（会自动解压 Scrcpy 和 QtScrcpy）
 npm install
-```
 
-### 开发模式运行
-
-```bash
+# 2. 开发模式运行
 npm run electron:dev
-```
 
-应用启动时会自动将内置的 ADB 添加到环境变量中，无需手动配置。
-
-### 构建应用
-
-```bash
+# 3. 构建生产版本
 npm run electron:build
 ```
 
-生成的安装包位于 `dist-electron` 目录。
+生成的安装包位于 `pkg` 目录，支持 NSIS 安装包和 Portable 绿色版。
 
-## 项目结构
+## 📖 使用说明
+
+### 基础操作
+
+1. **添加项目**
+   - 点击"添加项目/APK"按钮
+   - 选择"扫描安卓项目文件夹"或"导入单体 APK"
+
+2. **设备管理**
+   - 在设备管理区域勾选要操作的设备
+   - 支持多设备同时操作
+   - 点击设备卡片上的按钮进行快捷操作
+
+3. **编译与安装**
+   - 点击"一键打包并安装"自动编译并安装
+   - 或点击"选择 APK 安装"直接安装已有 APK
+
+4. **投屏调试**
+   - 选择投屏工具（Scrcpy / QtScrcpy）
+   - 点击设备卡片上的"USB 投屏"或"WiFi 投屏"按钮
+   - QtScrcpy 支持录屏、截图、文件传输等高级功能
+
+5. **日志抓取**
+   - 点击"抓取日志"按钮
+   - 支持选择任意已安装应用进行日志抓取
+   - 实时查看过滤后的应用日志
+
+## 🛠️ 技术栈
+
+- **Electron 28** - 桌面应用框架
+- **Vue 3** - 前端框架（Composition API）
+- **Vite 5** - 快速构建工具
+- **Ant Design Vue 4** - UI 组件库
+- **Pinia** - 状态管理
+- **xterm.js** - 终端日志显示
+
+## 📦 内置工具说明
+
+本应用内置了完整的 Android 开发调试工具链，无需额外配置：
+
+### 1. ADB（Android Debug Bridge）
+- **智能检测策略**：优先使用系统 ADB → 自动降级到内置版本
+- **位置**：`resources/platform-tools/`
+- **手动设置**：`npm run setup-adb`（首次使用或 Git 克隆后需要）
+
+### 2. Scrcpy（命令行投屏）
+- **特点**：轻量级、低延迟、命令行操作
+- **位置**：`resources/scrcpy/`
+- **自动设置**：`npm install` 时自动解压
+
+### 3. QtScrcpy v3.3.3（图形化投屏）
+- **特点**：功能丰富的图形界面，支持录屏、截图、文件传输
+- **位置**：`resources/qtscrcpy/`
+- **自动设置**：`npm install` 时自动解压
+
+### 跨电脑部署
+
+由于二进制工具文件较大（~100MB），已在 `.gitignore` 中排除。在新环境使用：
+
+```bash
+# 方法 1：自动设置（推荐）
+npm install  # 会自动运行 postinstall 脚本
+
+# 方法 2：手动设置
+npm run setup-adb
+npm run setup-scrcpy
+npm run setup-qtscrcpy
+```
+
+## ⚠️ 注意事项
+
+- 设备需开启 **USB 调试模式**
+- 首次连接需在设备上 **授权 USB 调试**
+- 一键编译功能需要项目包含 `gradlew.bat`
+- WiFi 投屏需要设备与电脑在同一局域网
+- QtScrcpy 首次启动可能需要几秒钟加载时间
+
+## 📁 项目结构
 
 ```
 WAM/
 ├── electron/
-│   ├── main.js          # Electron 主进程
-│   └── preload.js       # 预加载脚本
+│   ├── main.js              # Electron 主进程
+│   └── preload.js           # 预加载脚本（进程通信桥接）
 ├── src/
 │   ├── components/
-│   │   ├── ProjectList.vue      # 项目列表
-│   │   ├── ProjectDetail.vue    # 项目详情
-│   │   ├── DeviceManager.vue    # 设备管理
-│   │   └── LogConsole.vue       # 日志控制台
+│   │   ├── ProjectList.vue      # 项目列表管理
+│   │   ├── ProjectDetail.vue    # 项目详情与操作
+│   │   ├── DeviceManager.vue    # 设备管理与投屏
+│   │   └── LogConsole.vue       # 实时日志控制台
 │   ├── stores/
-│   │   └── project.js           # Pinia 状态管理
-│   ├── App.vue                  # 主应用组件
-│   └── main.js                  # Vue 入口
-├── package.json
-├── vite.config.js
-└── index.html
+│   │   └── project.js           # Pinia 全局状态
+│   ├── App.vue                  # 主应用入口
+│   └── main.js                  # Vue 启动文件
+├── resources/
+│   ├── platform-tools/          # 内置 ADB 工具
+│   ├── scrcpy/                  # Scrcpy 投屏工具
+│   └── qtscrcpy/                # QtScrcpy 投屏工具
+├── build/
+│   ├── icon.ico                 # Windows 应用图标
+│   └── icon.png                 # 通用图标
+├── package.json                 # 项目配置
+├── vite.config.js               # Vite 构建配置
+└── electron-builder.yml         # 打包配置（可选）
 ```
 
-## 使用说明
+## 🤝 贡献
 
-1. **添加项目**
-   - 点击左侧"添加项目/APK"按钮
-   - 选择"扫描安卓项目文件夹"或"导入单体 APK"
+欢迎提交 Issue 和 Pull Request！
 
-2. **选择设备**
-   - 在设备管理区域勾选要操作的设备
-   - 支持多设备同时操作
-
-3. **编译安装**
-   - 点击"一键打包并安装"自动编译并安装
-   - 或点击"选择 APK 安装"直接安装已有的 APK
-
-4. **查看日志**
-   - 底部日志控制台实时显示操作进度
-   - 支持清空日志和暂停滚动
-
-## 注意事项
-
-- ✅ **应用已内置 ADB 工具**，无需安装 Android SDK
-- ✅ **自动配置环境变量**，启动应用时自动设置 ADB 路径
-- 设备需开启 USB 调试模式
-- 首次连接设备需在设备上授权 USB 调试
-- 项目需包含 `gradlew.bat` 才能使用一键编译功能
-
-## ADB 工具说明
-
-本项目已内置 Android Platform Tools（包含 ADB、Fastboot 等工具），并实现了智能 ADB 检测：
-
-### ADB 优先级策略
-
-1. **优先使用系统 ADB** - 如果系统环境变量中已配置 ADB，应用会直接使用系统的 ADB
-2. **自动降级到内置 ADB** - 如果系统未配置 ADB，应用会自动使用内置的 ADB 工具
-
-### 优势
-
-1. **灵活性** - 尊重用户已有的 Android SDK 配置
-2. **无冲突** - 不会与系统 ADB 版本产生冲突
-3. **开箱即用** - 即使没有安装 Android SDK 也能正常使用
-4. **跨电脑部署** - 复制项目到新电脑即可直接使用，无需额外配置
-
-### 在新电脑上使用
-
-1. 克隆或复制项目到新电脑
-2. 运行 `npm install` 安装依赖
-3. 确保 `resources/platform-tools/` 目录存在且包含 ADB 工具
-   - 如果该目录不存在，运行 `npm run setup-adb` 自动设置
-4. 运行 `npm run electron:dev` 或打包后的应用
-
-**注意：** `resources/platform-tools/` 目录已被 `.gitignore` 忽略（约 20MB 二进制文件）。在新环境中首次使用时，需要运行 `npm run setup-adb` 来解压 ADB 工具，或手动将 ADB 工具复制到该目录。
-
-## 许可证
+## 📄 许可证
 
 MIT License
+
+---
+
+**WAM** - 让 Android 开发更高效 🚀
