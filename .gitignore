@@ -11,11 +11,8 @@ build/
 # WAM Cache
 .wam-cache/
 
-# ADB Tools (binary files)
-resources/platform-tools/
-
-# Scrcpy - Keep in Git for deployment
-# resources/scrcpy/ is now tracked for production use
+# Resources (所有 resources 文件都要提交和打包)
+# resources/ 目录下的所有文件都会被 Git 跟踪并打包
 
 # Logs
 *.log

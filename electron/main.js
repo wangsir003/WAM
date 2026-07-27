@@ -9,7 +9,23 @@ import { dirname } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
 import { promisify } from 'util';
-import AppInfoParser from 'app-info-parser';
+import { ScreenMirrorManager, ScreenMirrorType } from './screenMirrorStrategy.js';
+// 动态导入 app-info-parser 以兼容打包后的环境
+let AppInfoParser;
+try {
+  // 优先尝试 ESM 导入
+  AppInfoParser = (await import('app-info-parser')).default;
+} catch (error) {
+  console.log('ESM 导入失败，尝试 CommonJS 导入:', error.message);
+  try {
+    // 降级到 CommonJS 导入
+    const { createRequire } = await import('module');
+    const require = createRequire(import.meta.url);
+    AppInfoParser = require('app-info-parser');
+  } catch (requireError) {
+    console.error('无法加载 app-info-parser 模块:', requireError);
+  }
+}
 
 const execAsync = promisify(exec);
 
@@ -21,7 +37,8 @@ let logcatProcess = null; // 存储 logcat 进程
 let captureLogProcess = null; // 存储日志抓取进程
 let captureLogStream = null; // 存储日志文件写入流
 let claudeWindows = {}; // 存储 Claude PowerShell 窗口的进程 ID，按项目路径索引
-let scrcpyProcesses = {}; // 存储 scrcpy 进程，按设备 ID 索引
+let scrcpyProcesses = {}; // 存储 scrcpy 进程，按设备 ID 索引（保留用于兼容）
+let screenMirrorManager = null; // 投屏管理器
 
 // ==================== ADB 路径管理 ====================
 function getBuiltinAdbPath() {
@@ -285,6 +302,11 @@ app.whenReady().then(async () => {
     await cleanupOldClaudeScripts();
     // 创建窗口
     createWindow();
+
+    // 初始化投屏管理器（在窗口创建后）
+    screenMirrorManager = new ScreenMirrorManager(executeCommand, CACHE_DIRS, mainWindow);
+    console.log('✓ 投屏管理器初始化完成');
+
     console.log('Window created successfully');
   } catch (error) {
     console.error('Failed to initialize app:', error);
@@ -1126,6 +1148,12 @@ async function extractIconFromResources(projectPath, iconRef) {
 // 从 APK 文件提取应用信息
 async function extractAppInfoFromApk(apkPath) {
   try {
+    // 检查 AppInfoParser 是否可用
+    if (!AppInfoParser) {
+      console.log('AppInfoParser 模块不可用');
+      return null;
+    }
+
     const parser = new AppInfoParser(apkPath);
     const result = await parser.parse();
 
@@ -1464,7 +1492,11 @@ app.on('before-quit', () => {
       // 进程可能已经不存在
     }
   }
-  // 清理所有 scrcpy 进程
+  // 清理所有投屏进程（使用管理器）
+  if (screenMirrorManager) {
+    screenMirrorManager.cleanupAll();
+  }
+  // 清理旧的 scrcpy 进程（兼容）
   for (const process of Object.values(scrcpyProcesses)) {
     try {
       if (process && !process.killed) {
@@ -2570,7 +2602,8 @@ exit 1
       '--window-title', `scrcpy - ${deviceId}`,
       '--stay-awake',
       '--turn-screen-off',
-      '--power-off-on-close'
+      '--power-off-on-close',
+      '--no-audio'  // 禁用音频以避免音频设备错误
     ];
 
     // 如果使用内置的 scrcpy，设置工作目录和环境变量以确保能找到依赖文件
@@ -2685,6 +2718,95 @@ ipcMain.handle('stop-scrcpy', async (event, deviceId) => {
 ipcMain.handle('check-scrcpy-status', async (event, deviceId) => {
   const isRunning = scrcpyProcesses[deviceId] && !scrcpyProcesses[deviceId].killed;
   return { isRunning };
+});
+
+// ==================== 新的投屏管理器 IPC 处理 ====================
+
+// 设置投屏工具类型
+ipcMain.handle('set-screen-mirror-type', async (event, type) => {
+  try {
+    if (!screenMirrorManager) {
+      return { success: false, error: '投屏管理器未初始化' };
+    }
+
+    screenMirrorManager.setType(type);
+    return { success: true, type };
+  } catch (error) {
+    console.error('设置投屏工具类型失败:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+// 获取当前投屏工具类型
+ipcMain.handle('get-screen-mirror-type', async () => {
+  try {
+    if (!screenMirrorManager) {
+      return { success: false, error: '投屏管理器未初始化' };
+    }
+
+    return { success: true, type: screenMirrorManager.currentType };
+  } catch (error) {
+    console.error('获取投屏工具类型失败:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+// 使用投屏管理器启动投屏
+ipcMain.handle('start-screen-mirror', async (event, deviceId) => {
+  try {
+    if (!screenMirrorManager) {
+      return { success: false, error: '投屏管理器未初始化' };
+    }
+
+    return await screenMirrorManager.start(deviceId);
+  } catch (error) {
+    console.error('启动投屏失败:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+// 停止投屏
+ipcMain.handle('stop-screen-mirror', async (event, deviceId) => {
+  try {
+    if (!screenMirrorManager) {
+      return { success: false, error: '投屏管理器未初始化' };
+    }
+
+    return await screenMirrorManager.stop(deviceId);
+  } catch (error) {
+    console.error('停止投屏失败:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+// 检查投屏状态
+ipcMain.handle('check-screen-mirror-status', async (event, deviceId) => {
+  try {
+    if (!screenMirrorManager) {
+      return { success: false, error: '投屏管理器未初始化' };
+    }
+
+    const status = screenMirrorManager.checkStatus(deviceId);
+    return { success: true, ...status };
+  } catch (error) {
+    console.error('检查投屏状态失败:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+// 检查投屏工具可用性
+ipcMain.handle('check-screen-mirror-available', async () => {
+  try {
+    if (!screenMirrorManager) {
+      return { success: false, error: '投屏管理器未初始化' };
+    }
+
+    const available = await screenMirrorManager.checkAvailable();
+    return { success: true, ...available };
+  } catch (error) {
+    console.error('检查投屏工具可用性失败:', error);
+    return { success: false, error: error.message };
+  }
 });
 
 // ==================== WiFi 投屏功能 ====================

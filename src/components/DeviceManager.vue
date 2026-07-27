@@ -12,15 +12,22 @@
     </template>
 
     <template #extra>
-      <a-button
-        type="primary"
-        size="small"
-        :icon="h(ReloadOutlined)"
-        :loading="refreshing"
-        @click="refreshDevices"
-      >
-        刷新
-      </a-button>
+      <a-space>
+        <!-- 投屏工具选择 -->
+        <a-radio-group v-model:value="screenMirrorType" button-style="solid" size="small" @change="handleMirrorTypeChange">
+          <a-radio-button value="scrcpy">Scrcpy</a-radio-button>
+          <a-radio-button value="qtscrcpy">QtScrcpy</a-radio-button>
+        </a-radio-group>
+        <a-button
+          type="primary"
+          size="small"
+          :icon="h(ReloadOutlined)"
+          :loading="refreshing"
+          @click="refreshDevices"
+        >
+          刷新
+        </a-button>
+      </a-space>
     </template>
 
     <div v-if="projectStore.devices.length === 0" class="no-devices">
@@ -196,7 +203,7 @@
 </template>
 
 <script setup>
-import { ref, h, reactive, computed } from 'vue';
+import { ref, h, reactive, computed, onMounted } from 'vue';
 import { message, Empty, Modal } from 'ant-design-vue';
 import {
   ReloadOutlined,
@@ -218,6 +225,41 @@ const pageStructureModalVisible = ref(false);
 const currentPageStructure = ref(null);
 const currentDeviceId = ref(null);
 const pageStructureRefreshing = ref(false);
+const screenMirrorType = ref('scrcpy'); // 默认使用 Scrcpy
+
+// 初始化时加载保存的投屏工具类型
+onMounted(async () => {
+  try {
+    const stored = localStorage.getItem('wam_screen_mirror_type');
+    if (stored) {
+      screenMirrorType.value = stored;
+      await window.electronAPI.setScreenMirrorType(stored);
+    } else {
+      // 获取当前类型
+      const result = await window.electronAPI.getScreenMirrorType();
+      if (result.success) {
+        screenMirrorType.value = result.type;
+      }
+    }
+  } catch (error) {
+    console.error('加载投屏工具类型失败:', error);
+  }
+});
+
+// 切换投屏工具类型
+async function handleMirrorTypeChange() {
+  try {
+    const result = await window.electronAPI.setScreenMirrorType(screenMirrorType.value);
+    if (result.success) {
+      localStorage.setItem('wam_screen_mirror_type', screenMirrorType.value);
+      message.success(`已切换到 ${screenMirrorType.value === 'scrcpy' ? 'Scrcpy' : 'QtScrcpy'}`);
+    } else {
+      message.error('切换失败: ' + result.error);
+    }
+  } catch (error) {
+    message.error('切换失败: ' + error.message);
+  }
+}
 
 function isDeviceSelected(deviceId) {
   return projectStore.selectedDevices.includes(deviceId);
@@ -475,13 +517,15 @@ async function handleScrcpy(deviceId) {
   scrcpyLoading[deviceId] = true;
 
   try {
-    const result = await window.electronAPI.startScrcpy(deviceId);
+    // 使用新的统一投屏 API
+    const result = await window.electronAPI.startScreenMirror(deviceId);
 
     if (result.success) {
       if (result.reused) {
         message.success(`设备 ${deviceId} 的投屏窗口已恢复到前台`);
       } else {
-        message.success(`设备 ${deviceId} USB 投屏已启动`);
+        const toolName = screenMirrorType.value === 'scrcpy' ? 'Scrcpy' : 'QtScrcpy';
+        message.success(`设备 ${deviceId} 的 ${toolName} 投屏已启动`);
       }
     } else {
       message.error(result.error || '启动投屏失败');

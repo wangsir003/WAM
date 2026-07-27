@@ -61,6 +61,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   stopScrcpy: (deviceId) => ipcRenderer.invoke('stop-scrcpy', deviceId),
   checkScrcpyStatus: (deviceId) => ipcRenderer.invoke('check-scrcpy-status', deviceId),
 
+  // 新的投屏管理器 API
+  setScreenMirrorType: (type) => ipcRenderer.invoke('set-screen-mirror-type', type),
+  getScreenMirrorType: () => ipcRenderer.invoke('get-screen-mirror-type'),
+  startScreenMirror: (deviceId) => ipcRenderer.invoke('start-screen-mirror', deviceId),
+  stopScreenMirror: (deviceId) => ipcRenderer.invoke('stop-screen-mirror', deviceId),
+  checkScreenMirrorStatus: (deviceId) => ipcRenderer.invoke('check-screen-mirror-status', deviceId),
+  checkScreenMirrorAvailable: () => ipcRenderer.invoke('check-screen-mirror-available'),
+
   // WiFi 投屏
   startWifiScrcpy: (deviceId) => ipcRenderer.invoke('start-wifi-scrcpy', deviceId),
   disconnectWifiAdb: (wifiAddress) => ipcRenderer.invoke('disconnect-wifi-adb', wifiAddress),

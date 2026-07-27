@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "setup-adb": "node setup-adb.js",
     "setup-scrcpy": "node setup-scrcpy.cjs",
-    "postinstall": "node setup-scrcpy.cjs",
+    "setup-qtscrcpy": "node setup-qtscrcpy.cjs",
+    "postinstall": "node setup-scrcpy.cjs && node setup-qtscrcpy.cjs",
     "electron:dev": "concurrently \"vite\" \"wait-on http://localhost:5888 && electron .\"",
     "electron:build": "vite build && electron-builder",
     "build:win": "vite build && electron-builder --win --config",
@@ -77,6 +78,13 @@
       {
         "from": "resources/scrcpy",
         "to": "scrcpy",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "resources/qtscrcpy",
+        "to": "qtscrcpy",
         "filter": [
           "**/*"
         ]
