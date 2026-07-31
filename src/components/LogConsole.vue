@@ -1,12 +1,36 @@
 <template>
   <div class="log-console-wrapper">
     <div class="log-header">
-      <div style="display: flex; align-items: center; gap: 8px;">
-        <span class="log-title">实时日志</span>
-        <a-badge :count="logs.length" :overflow-count="999" />
-      </div>
+      <a-tabs v-model:activeKey="activeTab" size="small" class="log-tabs">
+        <a-tab-pane key="classTree" tab="类树">
+          <template #tab>
+            <span>
+              <ApartmentOutlined />
+              类树
+            </span>
+          </template>
+        </a-tab-pane>
+        <a-tab-pane key="logs" tab="运行日志">
+          <template #tab>
+            <span>
+              <CodeOutlined />
+              运行日志
+              <a-badge v-if="logs.length > 0" :count="logs.length" :overflow-count="999" style="margin-left: 8px;" />
+            </span>
+          </template>
+        </a-tab-pane>
+        <a-tab-pane key="git" tab="Git">
+          <template #tab>
+            <span>
+              <BranchesOutlined />
+              Git
+            </span>
+          </template>
+        </a-tab-pane>
+      </a-tabs>
       <a-space>
         <a-button
+          v-if="activeTab === 'logs'"
           size="small"
           :icon="h(ClearOutlined)"
           @click="clearLogs"
@@ -25,7 +49,14 @@
       </a-space>
     </div>
 
-    <div ref="consoleRef" class="log-console" @scroll="handleScroll">
+    <!-- 类树结构视图 -->
+    <ClassTreeView v-if="activeTab === 'classTree'" />
+
+    <!-- Git 变更视图 -->
+    <GitChanges v-else-if="activeTab === 'git'" />
+
+    <!-- 实时日志视图 -->
+    <div v-else-if="activeTab === 'logs'" ref="consoleRef" class="log-console" @scroll="handleScroll">
       <div v-if="logs.length === 0" class="empty-logs">
         <CodeOutlined style="font-size: 48px; opacity: 0.3;" />
         <p>等待日志输出...</p>
@@ -45,19 +76,39 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, nextTick, h } from 'vue';
+import { ref, onMounted, onUnmounted, nextTick, h, watch } from 'vue';
 import {
   ClearOutlined,
   CodeOutlined,
-  CloseOutlined
+  CloseOutlined,
+  ApartmentOutlined,
+  BranchesOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
+import ClassTreeView from './ClassTreeView.vue';
+import GitChanges from './GitChanges.vue';
 
 const projectStore = useProjectStore();
 const consoleRef = ref(null);
 const logs = ref([]);
 const autoscroll = ref(true);
 const userScrolling = ref(false);
+const activeTab = ref('classTree'); // 默认选中类树
+
+// 监听 isRunning 状态，默认显示类树结构
+watch(() => projectStore.isRunning, (isRunning) => {
+  if (isRunning && logs.value.length === 0) {
+    // 刚开始运行且没有日志时，显示类树结构
+    activeTab.value = 'classTree';
+  }
+}, { immediate: true });
+
+// 监听日志输出，如果有新日志且当前不在日志tab，不自动切换
+watch(() => logs.value.length, (newLen, oldLen) => {
+  if (newLen > oldLen && activeTab.value !== 'logs') {
+    // 有新日志时，保持当前tab，用户可以手动切换
+  }
+});
 
 onMounted(() => {
   // 监听来自主进程的日志输出
@@ -217,15 +268,38 @@ function pad(num) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
+  padding: 8px 16px 0 16px;
   background: #252526;
   border-bottom: 1px solid #3c3c3c;
 }
 
-.log-title {
+.log-tabs {
+  flex: 1;
+}
+
+.log-tabs :deep(.ant-tabs-nav) {
+  margin-bottom: 0;
+}
+
+.log-tabs :deep(.ant-tabs-tab) {
+  color: #858585;
+  padding: 8px 16px;
+}
+
+.log-tabs :deep(.ant-tabs-tab:hover) {
+  color: #d4d4d4;
+}
+
+.log-tabs :deep(.ant-tabs-tab-active) {
   color: #fff;
-  font-weight: 500;
-  font-size: 14px;
+}
+
+.log-tabs :deep(.ant-tabs-tab-active .ant-tabs-tab-btn) {
+  color: #fff;
+}
+
+.log-tabs :deep(.ant-tabs-ink-bar) {
+  background: #1890ff;
 }
 
 .log-console {

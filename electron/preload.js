@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Claude AI
   openClaude: (projectPath) => ipcRenderer.invoke('open-claude', projectPath),
+  openCodeX: () => ipcRenderer.invoke('open-codex'),
 
   // 抓取日志
   selectLogSavePath: (projectName) => ipcRenderer.invoke('select-log-save-path', projectName),
@@ -74,5 +75,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   disconnectWifiAdb: (wifiAddress) => ipcRenderer.invoke('disconnect-wifi-adb', wifiAddress),
 
   // 获取页面结构
-  getPageStructure: (deviceId) => ipcRenderer.invoke('get-page-structure', deviceId)
+  getPageStructure: (deviceId) => ipcRenderer.invoke('get-page-structure', deviceId),
+
+  // 获取项目类树结构
+  getProjectClassTree: (projectPath) => ipcRenderer.invoke('get-project-class-tree', projectPath),
+
+  // Git 操作
+  getGitStatus: (projectPath) => ipcRenderer.invoke('get-git-status', projectPath),
+  openDiffTool: (projectPath, filePath) => ipcRenderer.invoke('open-diff-tool', { projectPath, filePath })
 });

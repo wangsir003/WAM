@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, nativeImage } from 'electron';
 import { spawn, exec } from 'child_process';
 import { createHash } from 'crypto';
-import { readFile, readdir, stat, writeFile, mkdir, unlink } from 'fs/promises';
+import { readFile, readdir, stat, writeFile, mkdir, unlink, access } from 'fs/promises';
 import { createWriteStream } from 'fs';
 import { join, basename } from 'path';
 import { fileURLToPath } from 'url';
@@ -2200,6 +2200,213 @@ if (Test-Path $lockFile) {
 `;
 }
 
+// ==================== CodeX 启动功能 ====================
+ipcMain.handle('open-codex', async () => {
+  try {
+    console.log('=== 开始查找 CodeX ===');
+
+    // 方法1: 通过开始菜单应用列表查找并启动
+    const findAppScript = `
+$app = Get-StartApps | Where-Object { $_.Name -like "*ChatGPT*" -or $_.Name -like "*CodeX*" -or $_.Name -like "*OpenAI*" } | Select-Object -First 1
+if ($app) {
+  Write-Output $app.AppID
+} else {
+  Write-Output "NOT_FOUND"
+}
+`;
+
+    console.log('执行查找脚本...');
+
+    // 将脚本写入临时文件
+    const tempScriptPath = join(CACHE_DIRS.temp, `find-codex-${Date.now()}.ps1`);
+    await writeFile(tempScriptPath, findAppScript, 'utf-8');
+
+    let appId = null;
+    try {
+      const result = await execAsync(`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${tempScriptPath}"`);
+      console.log('PowerShell 输出:', result.stdout);
+      console.log('PowerShell 错误:', result.stderr);
+
+      // 清理临时文件
+      try {
+        await unlink(tempScriptPath);
+      } catch (e) {
+        // 忽略删除失败
+      }
+
+      if (result.stdout && result.stdout.trim() && result.stdout.trim() !== 'NOT_FOUND') {
+        appId = result.stdout.trim();
+        console.log('找到应用 AppID:', appId);
+      } else {
+        console.log('通过 Get-StartApps 未找到应用');
+      }
+    } catch (err) {
+      console.error('执行查找脚本失败:', err);
+      // 清理临时文件
+      try {
+        await unlink(tempScriptPath);
+      } catch (e) {
+        // 忽略删除失败
+      }
+    }
+
+    if (appId) {
+      // 检查是否已经在运行，如果是则激活窗口
+      const checkRunningScript = `
+$processes = Get-Process -Name "ChatGPT","CodeX","codex" -ErrorAction SilentlyContinue
+if ($processes) {
+  Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class WinHelper2 {
+  [DllImport("user32.dll")]
+  public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")]
+  public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")]
+  public static extern bool IsIconic(IntPtr hWnd);
+}
+"@ -ErrorAction SilentlyContinue
+
+  foreach ($proc in $processes) {
+    $hwnd = $proc.MainWindowHandle
+    if ($hwnd -ne [IntPtr]::Zero) {
+      if ([WinHelper2]::IsIconic($hwnd)) {
+        [WinHelper2]::ShowWindow($hwnd, 9) | Out-Null
+      }
+      [WinHelper2]::SetForegroundWindow($hwnd) | Out-Null
+      Write-Output "activated"
+      exit 0
+    }
+  }
+}
+Write-Output "not-running"
+`;
+
+      const tempCheckPath = join(CACHE_DIRS.temp, `check-codex-${Date.now()}.ps1`);
+      await writeFile(tempCheckPath, checkRunningScript, 'utf-8');
+
+      try {
+        const checkResult = await execAsync(`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${tempCheckPath}"`);
+        console.log('检查运行状态:', checkResult.stdout.trim());
+
+        // 清理临时文件
+        try {
+          await unlink(tempCheckPath);
+        } catch (e) {
+          // 忽略删除失败
+        }
+
+        if (checkResult.stdout.trim() === 'activated') {
+          console.log('窗口已激活');
+          return {
+            success: true,
+            reused: true
+          };
+        }
+      } catch (err) {
+        console.log('检查运行状态失败，继续启动:', err.message);
+        // 清理临时文件
+        try {
+          await unlink(tempCheckPath);
+        } catch (e) {
+          // 忽略删除失败
+        }
+      }
+
+      // 未运行，通过 AppID 启动
+      console.log('启动应用，AppID:', appId);
+      exec(`explorer.exe shell:AppsFolder\\${appId}`, (error) => {
+        if (error) {
+          console.error('启动 CodeX 失败:', error);
+        } else {
+          console.log('启动命令已执行');
+        }
+      });
+
+      // 等待应用启动
+      await new Promise(resolve => setTimeout(resolve, 1000));
+
+      return {
+        success: true,
+        reused: false
+      };
+    }
+
+    // 方法2: 如果方法1失败，尝试通过 AppxPackage 查找
+    console.log('尝试方法2：通过 AppxPackage 查找...');
+    const findPackageScript = `
+$package = Get-AppxPackage -Name "*OpenAI*","*Codex*","*ChatGPT*" -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($package) {
+  $familyName = $package.PackageFamilyName
+  $apps = Get-StartApps | Where-Object { $_.AppID -like "*$familyName*" }
+  if ($apps) {
+    Write-Output $apps[0].AppID
+  } else {
+    Write-Output "NO_APP_ID"
+  }
+} else {
+  Write-Output "NO_PACKAGE"
+}
+`;
+
+    const tempPackagePath = join(CACHE_DIRS.temp, `package-codex-${Date.now()}.ps1`);
+    await writeFile(tempPackagePath, findPackageScript, 'utf-8');
+
+    try {
+      const packageResult = await execAsync(`powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${tempPackagePath}"`);
+      console.log('Package 查找结果:', packageResult.stdout.trim());
+
+      // 清理临时文件
+      try {
+        await unlink(tempPackagePath);
+      } catch (e) {
+        // 忽略删除失败
+      }
+
+      if (packageResult.stdout && packageResult.stdout.trim() &&
+          packageResult.stdout.trim() !== 'NO_APP_ID' &&
+          packageResult.stdout.trim() !== 'NO_PACKAGE') {
+        const packageAppId = packageResult.stdout.trim();
+        console.log('通过 Package 找到 AppID:', packageAppId);
+
+        exec(`explorer.exe shell:AppsFolder\\${packageAppId}`, (error) => {
+          if (error) {
+            console.error('启动 CodeX 失败:', error);
+          }
+        });
+
+        await new Promise(resolve => setTimeout(resolve, 1000));
+
+        return {
+          success: true,
+          reused: false
+        };
+      }
+    } catch (err) {
+      console.error('通过 AppxPackage 查找失败:', err);
+      // 清理临时文件
+      try {
+        await unlink(tempPackagePath);
+      } catch (e) {
+        // 忽略删除失败
+      }
+    }
+
+    console.log('所有方法均失败');
+    return {
+      success: false,
+      error: '未找到 CodeX 安装路径，请确保 CodeX 已正确安装'
+    };
+  } catch (error) {
+    console.error('打开 CodeX 失败:', error);
+    return {
+      success: false,
+      error: error.message
+    };
+  }
+});
+
 // ==================== 日志抓取功能 ====================
 
 // 15. 选择日志保存路径
@@ -3238,6 +3445,310 @@ ipcMain.handle('disconnect-wifi-adb', async (event, wifiAddress) => {
     return { success: true };
   } catch (error) {
     console.error('断开 WiFi 连接失败:', error);
+    return {
+      success: false,
+      error: error.message
+    };
+  }
+});
+
+// 24. 获取项目类树结构
+ipcMain.handle('get-project-class-tree', async (event, projectPath) => {
+  try {
+    const classes = [];
+
+    // 递归扫描项目目录，查找 Java 和 Kotlin 文件
+    async function scanDirectory(dir, basePackage = '') {
+      try {
+        const entries = await readdir(dir, { withFileTypes: true });
+
+        for (const entry of entries) {
+          const fullPath = join(dir, entry.name);
+
+          if (entry.isDirectory()) {
+            // 跳过常见的非源码目录
+            if (['build', 'libs', 'assets', 'res', '.gradle', '.idea', 'node_modules'].includes(entry.name)) {
+              continue;
+            }
+
+            // 递归扫描子目录
+            const newPackage = basePackage ? `${basePackage}.${entry.name}` : entry.name;
+            await scanDirectory(fullPath, newPackage);
+          } else if (entry.isFile()) {
+            // 只处理 .java 和 .kt 文件
+            if (entry.name.endsWith('.java') || entry.name.endsWith('.kt')) {
+              const className = entry.name.replace(/\.(java|kt)$/, '');
+              const fullClassName = basePackage ? `${basePackage}.${className}` : className;
+
+              classes.push({
+                className: fullClassName,
+                filePath: fullPath
+              });
+            }
+          }
+        }
+      } catch (error) {
+        // 忽略访问权限错误
+        console.warn('扫描目录失败:', dir, error.message);
+      }
+    }
+
+    // 从项目根目录开始扫描
+    // 通常 Android 项目的源码在 app/src/main/java 或 app/src/main/kotlin
+    const commonSourcePaths = [
+      join(projectPath, 'app', 'src', 'main', 'java'),
+      join(projectPath, 'app', 'src', 'main', 'kotlin'),
+      join(projectPath, 'src', 'main', 'java'),
+      join(projectPath, 'src', 'main', 'kotlin'),
+      join(projectPath, 'src')
+    ];
+
+    for (const sourcePath of commonSourcePaths) {
+      if (existsSync(sourcePath)) {
+        await scanDirectory(sourcePath);
+      }
+    }
+
+    // 按类名排序
+    classes.sort((a, b) => a.className.localeCompare(b.className));
+
+    return {
+      success: true,
+      classes: classes
+    };
+  } catch (error) {
+    console.error('获取类树结构失败:', error);
+    return {
+      success: false,
+      error: error.message,
+      classes: []
+    };
+  }
+});
+
+// ==================== Git 状态获取 ====================
+ipcMain.handle('get-git-status', async (event, projectPath) => {
+  try {
+    // 检查是否是 Git 仓库
+    const gitDir = join(projectPath, '.git');
+    if (!existsSync(gitDir)) {
+      return {
+        success: false,
+        error: '当前项目不是 Git 仓库',
+        changes: []
+      };
+    }
+
+    // 执行 git status --porcelain 获取简洁的状态信息
+    const { stdout, stderr } = await execAsync('git status --porcelain', {
+      cwd: projectPath,
+      encoding: 'utf8'
+    });
+
+    if (stderr) {
+      console.warn('Git status 警告:', stderr);
+    }
+
+    // 解析 git status 输出
+    const changes = [];
+    const lines = stdout.trim().split('\n').filter(line => line.trim());
+
+    for (const line of lines) {
+      if (line.length < 3) continue;
+
+      // Git status --porcelain 格式：XY filename
+      // X 表示暂存区状态，Y 表示工作区状态
+      const statusCode = line.substring(0, 2);
+      let filePath = line.substring(3).trim();
+
+      // 处理可能被引号包裹的文件名（包含特殊字符时Git会加引号）
+      if (filePath.startsWith('"') && filePath.endsWith('"')) {
+        filePath = filePath.substring(1, filePath.length - 1);
+      }
+
+      // 只关注 Java 和 Kotlin 文件
+      if (filePath.endsWith('.java') || filePath.endsWith('.kt')) {
+        let status = 'M'; // 默认为修改
+
+        // 解析状态码
+        if (statusCode.includes('M')) {
+          status = 'M'; // 修改
+        } else if (statusCode.includes('A')) {
+          status = 'A'; // 新增
+        } else if (statusCode.includes('D')) {
+          status = 'D'; // 删除
+        } else if (statusCode.includes('?')) {
+          status = '??'; // 未跟踪（新增）
+        } else if (statusCode.includes('R')) {
+          status = 'R'; // 重命名
+        } else if (statusCode.includes('C')) {
+          status = 'C'; // 复制
+        } else {
+          status = 'MM'; // 多种状态
+        }
+
+        changes.push({
+          path: filePath,
+          status: status
+        });
+      }
+    }
+
+    return {
+      success: true,
+      changes: changes
+    };
+  } catch (error) {
+    console.error('获取 Git 状态失败:', error);
+    return {
+      success: false,
+      error: error.message,
+      changes: []
+    };
+  }
+});
+
+// ==================== 代码比对工具 ====================
+// 获取 WinMerge 路径
+function getWinMergePath() {
+  const isDev = !app.isPackaged;
+
+  if (isDev) {
+    // 开发环境：从项目的 resources 目录
+    return join(process.cwd(), 'resources', 'wm-final', 'WinMergeU.exe');
+  } else {
+    // 打包后：从 resources 目录
+    return join(process.resourcesPath, 'wm-final', 'WinMergeU.exe');
+  }
+}
+
+// 打开代码比对工具
+ipcMain.handle('open-diff-tool', async (event, { projectPath, filePath }) => {
+  try {
+    console.log('打开比对工具 - 项目路径:', projectPath);
+    console.log('打开比对工具 - 文件路径:', filePath);
+
+    const fullFilePath = join(projectPath, filePath);
+    console.log('完整文件路径:', fullFilePath);
+
+    // 检查文件是否存在
+    if (!existsSync(fullFilePath)) {
+      console.error('文件不存在:', fullFilePath);
+      return {
+        success: false,
+        error: `文件不存在: ${filePath}\n完整路径: ${fullFilePath}\n请检查文件路径是否正确`
+      };
+    }
+
+    console.log('文件存在，获取 Git HEAD 版本...');
+
+    // 获取 Git HEAD 版本的文件内容
+    const { stdout: headContent, stderr: gitError } = await execAsync(
+      `git show HEAD:"${filePath}"`,
+      {
+        cwd: projectPath,
+        encoding: 'utf8',
+        maxBuffer: 10 * 1024 * 1024 // 10MB buffer
+      }
+    );
+
+    if (gitError && !headContent) {
+      // 可能是新增文件，没有 HEAD 版本
+      console.log('Git show 警告 (可能是新文件):', gitError);
+    }
+
+    console.log('创建临时文件...');
+
+    // 创建临时文件保存 HEAD 版本
+    const tempDir = join(app.getPath('temp'), 'wam-diff');
+    await mkdir(tempDir, { recursive: true });
+
+    const fileName = basename(filePath);
+    const tempFilePath = join(tempDir, `HEAD_${fileName}`);
+
+    if (headContent) {
+      await writeFile(tempFilePath, headContent, 'utf8');
+      console.log('HEAD 版本已保存到:', tempFilePath);
+    } else {
+      // 新增文件，创建空文件用于比对
+      await writeFile(tempFilePath, '', 'utf8');
+      console.log('新文件，创建空临时文件:', tempFilePath);
+    }
+
+    // 检查 WinMerge 是否存在
+    const winMergePath = getWinMergePath();
+    console.log('检查 WinMerge 路径:', winMergePath);
+
+    if (!existsSync(winMergePath)) {
+      // 尝试检测系统已安装的 WinMerge
+      const systemWinMergePaths = [
+        'C:\\Program Files\\WinMerge\\WinMergeU.exe',
+        'C:\\Program Files (x86)\\WinMerge\\WinMergeU.exe',
+        join(homedir(), 'AppData', 'Local', 'Programs', 'WinMerge', 'WinMergeU.exe')
+      ];
+
+      let foundSystemWinMerge = false;
+      for (const path of systemWinMergePaths) {
+        if (existsSync(path)) {
+          console.log('找到系统安装的 WinMerge:', path);
+          // 使用系统安装的 WinMerge
+          spawn(path, [
+            '/e',           // 关闭时关闭 WinMerge（如果没有其他窗口）
+            '/u',           // 阻止添加到最近使用列表
+            '/wl',          // 左侧只读
+            '/dl', `HEAD: ${fileName}`,  // 左侧描述
+            '/dr', `工作区: ${fileName}`, // 右侧描述
+            tempFilePath,   // HEAD 版本
+            fullFilePath    // 当前工作区版本
+          ], { detached: true, stdio: 'ignore' }).unref();
+
+          foundSystemWinMerge = true;
+          break;
+        }
+      }
+
+      if (!foundSystemWinMerge) {
+        // 尝试使用 VSCode
+        try {
+          const { stdout } = await execAsync('code --version', { encoding: 'utf8' });
+          if (stdout) {
+            console.log('使用 VSCode 打开比对');
+            spawn('code', [
+              '--diff',
+              tempFilePath,
+              fullFilePath
+            ], { detached: true, stdio: 'ignore' }).unref();
+
+            return { success: true };
+          }
+        } catch (vscodeError) {
+          console.log('VSCode 未安装');
+        }
+
+        return {
+          success: false,
+          error: 'WinMerge 未安装。请从 https://winmerge.org/ 下载并安装，或将便携版放到 resources/winmerge 目录'
+        };
+      }
+
+      return { success: true };
+    }
+
+    // 使用内置的 WinMerge
+    console.log('使用内置 WinMerge 打开比对');
+    spawn(winMergePath, [
+      '/e',           // 关闭时关闭 WinMerge（如果没有其他窗口）
+      '/u',           // 阻止添加到最近使用列表
+      '/wl',          // 左侧只读
+      '/dl', `HEAD: ${fileName}`,  // 左侧描述
+      '/dr', `工作区: ${fileName}`, // 右侧描述
+      tempFilePath,   // HEAD 版本
+      fullFilePath    // 当前工作区版本
+    ], { detached: true, stdio: 'ignore' }).unref();
+
+    return { success: true };
+  } catch (error) {
+    console.error('打开比对工具失败:', error);
     return {
       success: false,
       error: error.message

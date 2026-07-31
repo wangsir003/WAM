@@ -2,9 +2,7 @@
   <a-card class="project-detail-card">
     <template #title>
       <div v-if="project" style="display: flex; align-items: center; gap: 8px; cursor: pointer;" @click="detailExpanded = !detailExpanded">
-        <FolderOutlined v-if="!project.isApkOnly" style="color: #1890ff;" />
-        <FileOutlined v-else style="color: #1890ff;" />
-        <span style="font-weight: 600;">{{ project.customName }}</span>
+        <span style="font-weight: 600;">{{ project.appName || project.customName }}</span>
         <DownOutlined v-if="!detailExpanded" style="font-size: 12px;" />
         <UpOutlined v-else style="font-size: 12px;" />
         <span style="color: rgba(0, 0, 0, 0.45); font-weight: 400;">- 项目详情</span>
@@ -41,7 +39,7 @@
           @click="selectAndInstallApk"
           :disabled="!hasSelectedDevices"
         >
-          选择 APK 安装
+          APK
         </a-button>
         <a-button
           :icon="h(FileTextOutlined)"
@@ -51,9 +49,19 @@
         >
           抓取日志
         </a-button>
+        <a-tooltip :title="project?.isApkOnly ? 'APK 项目不支持查看类结构' : '查看类结构'">
+          <div class="tree-view-btn" @click="openClassTree" :class="{ 'disabled': !project || project?.isApkOnly }">
+            <ApartmentOutlined class="tree-view-icon" />
+          </div>
+        </a-tooltip>
         <a-tooltip title="打开 Claude AI">
           <div class="claude-ai-btn" @click="openClaude" :class="{ 'disabled': !project }">
             <img src="@/assets/claude-icon.png" alt="Claude AI" class="claude-ai-icon" />
+          </div>
+        </a-tooltip>
+        <a-tooltip title="打开 CodeX">
+          <div class="codex-btn" @click="openCodeX">
+            <img src="@/assets/codex-icon.png" alt="CodeX" class="codex-icon" />
           </div>
         </a-tooltip>
       </a-space>
@@ -168,7 +176,6 @@ import {
   UploadOutlined,
   CopyOutlined,
   FolderOpenOutlined,
-  FileOutlined,
   BranchesOutlined,
   ClearOutlined,
   CloseCircleOutlined,
@@ -179,7 +186,8 @@ import {
   RobotOutlined,
   FileTextOutlined,
   AppstoreOutlined,
-  FolderOutlined
+  FolderOutlined,
+  ApartmentOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
 
@@ -587,6 +595,45 @@ async function openClaude() {
     message.error('启动 Claude 失败: ' + error.message);
   }
 }
+
+// 打开 CodeX
+async function openCodeX() {
+  try {
+    if (!window.electronAPI || !window.electronAPI.openCodeX) {
+      message.error('CodeX API 未正确加载，请重启应用');
+      return;
+    }
+
+    const result = await window.electronAPI.openCodeX();
+
+    if (result && result.success) {
+      message.success(result.reused ? 'CodeX 窗口已激活' : 'CodeX 已启动');
+    } else if (result && result.error) {
+      message.error(result.error);
+    }
+  } catch (error) {
+    console.error('启动 CodeX 错误:', error);
+    message.error('启动 CodeX 失败: ' + error.message);
+  }
+}
+
+// 打开类树结构
+function openClassTree() {
+  if (!project.value) {
+    message.warning('请先选择一个项目');
+    return;
+  }
+
+  if (project.value.isApkOnly) {
+    message.warning('APK 项目不支持查看类结构');
+    return;
+  }
+
+  // 设置运行状态，显示右侧区域
+  projectStore.setRunning(true);
+
+  message.success(`正在加载 ${project.value.appName || project.value.customName} 的类结构...`);
+}
 </script>
 
 <style scoped>
@@ -614,14 +661,14 @@ async function openClaude() {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(102, 126, 234, 0.1);
-  border: 1px solid rgba(102, 126, 234, 0.2);
+  background: rgba(102, 126, 234, 0.05);
+  border: 1px solid rgba(102, 126, 234, 0.1);
 }
 
 .claude-ai-btn:hover {
-  background: rgba(102, 126, 234, 0.2);
+  background: rgba(102, 126, 234, 0.15);
   transform: scale(1.05);
-  border-color: rgba(102, 126, 234, 0.3);
+  border-color: rgba(102, 126, 234, 0.2);
 }
 
 .claude-ai-btn.disabled {
@@ -638,9 +685,74 @@ async function openClaude() {
 }
 
 .claude-ai-icon {
-  width: 24px;
-  height: 24px;
+  width: 16px;
+  height: 16px;
   object-fit: contain;
+  filter: brightness(0) invert(1);
+}
+
+.codex-btn {
+  width: 32px;
+  height: 32px;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  border-radius: 6px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(102, 126, 234, 0.05);
+  border: 1px solid rgba(102, 126, 234, 0.1);
+}
+
+.codex-btn:hover {
+  background: rgba(102, 126, 234, 0.15);
+  transform: scale(1.05);
+  border-color: rgba(102, 126, 234, 0.2);
+}
+
+.codex-icon {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+
+.tree-view-btn {
+  width: 32px;
+  height: 32px;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  border-radius: 6px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(102, 126, 234, 0.05);
+  border: 1px solid rgba(102, 126, 234, 0.1);
+}
+
+.tree-view-btn:hover {
+  background: rgba(102, 126, 234, 0.15);
+  transform: scale(1.05);
+  border-color: rgba(102, 126, 234, 0.2);
+}
+
+.tree-view-btn.disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+  background: rgba(102, 126, 234, 0.05);
+  border-color: rgba(102, 126, 234, 0.1);
+}
+
+.tree-view-btn.disabled:hover {
+  background: rgba(102, 126, 234, 0.05);
+  transform: none;
+  border-color: rgba(102, 126, 234, 0.1);
+}
+
+.tree-view-icon {
+  font-size: 16px;
+  color: rgba(102, 126, 234, 0.8);
 }
 
 .no-project-tip {

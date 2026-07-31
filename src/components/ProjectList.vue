@@ -21,9 +21,9 @@
               <FolderOutlined v-else-if="!item.isApkOnly" class="project-icon-default" />
               <FileOutlined v-else class="project-icon-default" />
               <div class="name-wrapper">
-                <div class="custom-name">{{ item.customName }}</div>
-                <div v-if="item.appName && item.appName !== item.customName" class="app-name-subtitle">
-                  {{ item.appName }}
+                <div class="custom-name">{{ item.appName || item.customName }}</div>
+                <div v-if="item.appName && item.name !== item.appName" class="app-name-subtitle">
+                  {{ item.name }}
                 </div>
               </div>
               <span class="drag-handle" title="拖动排序">
@@ -40,7 +40,7 @@
               </div>
             </div>
           </div>
-          <a-tooltip v-else :title="`${item.customName}${item.appName ? '\n' + item.appName : ''}${item.packageName ? '\n' + item.packageName : ''}`" placement="right">
+          <a-tooltip v-else :title="`${item.appName || item.customName}${item.name !== (item.appName || item.customName) ? '\n' + item.name : ''}${item.packageName ? '\n' + item.packageName : ''}`" placement="right">
             <div class="project-collapsed">
               <div class="project-icon">
                 <img v-if="item.appIcon" :src="item.appIcon" class="app-icon-small" />
@@ -48,7 +48,7 @@
                 <FileOutlined v-else />
               </div>
               <div class="project-folder-name">
-                {{ item.name }}
+                {{ item.appName || item.name }}
               </div>
               <span class="drag-handle-small" title="拖动排序">
                 <DragOutlined />
@@ -388,6 +388,13 @@ function onDragEnd() {
 .project-icon {
   font-size: 24px;
   color: #1890ff;
+  cursor: pointer;
+  transition: all 0.3s;
+}
+
+.project-icon:hover {
+  color: #40a9ff;
+  transform: scale(1.1);
 }
 
 .project-collapsed {
@@ -401,6 +408,13 @@ function onDragEnd() {
 .project-collapsed .project-icon {
   font-size: 20px;
   color: #1890ff;
+  cursor: pointer;
+  transition: all 0.3s;
+}
+
+.project-collapsed .project-icon:hover {
+  color: #40a9ff;
+  transform: scale(1.1);
 }
 
 .project-folder-name {

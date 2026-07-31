@@ -63,14 +63,50 @@
             :class="['device-card', { selected: isDeviceSelected(device.id) }]"
             @click="toggleDevice(device.id)"
           >
-            <a-tag size="small" :color="getStatusColor(device.status)" class="status-tag-top">
-              {{ device.status }}
-            </a-tag>
+            <div class="status-and-actions">
+              <a-tag size="small" :color="getStatusColor(device.status)" class="status-tag-top">
+                {{ device.status }}
+              </a-tag>
+              <div class="device-actions-inline">
+                <a-tooltip title="页面结构">
+                  <a-button
+                    size="small"
+                    :icon="h(ApartmentOutlined)"
+                    @click.stop="handlePageStructure(device.id)"
+                  />
+                </a-tooltip>
+                <a-tooltip title="USB 投屏">
+                  <a-button
+                    type="primary"
+                    size="small"
+                    :icon="h(DesktopOutlined)"
+                    @click.stop="handleScrcpy(device.id)"
+                    :loading="scrcpyLoading[device.id]"
+                  />
+                </a-tooltip>
+                <a-tooltip title="WiFi 投屏">
+                  <a-button
+                    size="small"
+                    :icon="h(WifiOutlined)"
+                    @click.stop="handleWifiScrcpy(device.id)"
+                    :loading="wifiScrcpyLoading[device.id]"
+                  />
+                </a-tooltip>
+              </div>
+            </div>
             <a-checkbox :value="device.id" class="device-checkbox">
               <div class="device-content">
                 <div class="device-info">
                   <div class="device-header">
-                    <div class="device-model">{{ device.model }}</div>
+                    <div class="device-model-container">
+                      <span class="device-model">{{ getDeviceDisplayName(device) }}</span>
+                      <a-tooltip title="自定义设备名称">
+                        <EditOutlined
+                          class="edit-name-icon"
+                          @click.stop="showEditNameModal(device)"
+                        />
+                      </a-tooltip>
+                    </div>
                     <a-tag
                       v-if="device.battery !== null"
                       :color="getBatteryColor(device.battery)"
@@ -82,34 +118,6 @@
                     </a-tag>
                   </div>
                   <div class="device-id">{{ device.id }}</div>
-                </div>
-                <div class="device-actions-inline">
-                  <a-tooltip title="页面结构">
-                    <a-button
-                      size="small"
-                      :icon="h(ApartmentOutlined)"
-                      @click.stop="handlePageStructure(device.id)"
-                    />
-                  </a-tooltip>
-                  <a-tooltip title="USB 投屏">
-                    <a-button
-                      type="primary"
-                      size="small"
-                      :icon="h(DesktopOutlined)"
-                      @click.stop="handleScrcpy(device.id)"
-                      :loading="scrcpyLoading[device.id]"
-                      style="margin-left: 4px;"
-                    />
-                  </a-tooltip>
-                  <a-tooltip title="WiFi 投屏">
-                    <a-button
-                      size="small"
-                      :icon="h(WifiOutlined)"
-                      @click.stop="handleWifiScrcpy(device.id)"
-                      :loading="wifiScrcpyLoading[device.id]"
-                      style="margin-left: 4px;"
-                    />
-                  </a-tooltip>
                 </div>
               </div>
             </a-checkbox>
@@ -139,6 +147,30 @@
         </a-tag>
       </div>
     </div>
+
+    <!-- 编辑设备名称弹窗 -->
+    <a-modal
+      v-model:open="editNameModalVisible"
+      title="自定义设备名称"
+      @ok="saveDeviceName"
+      @cancel="cancelEditName"
+      okText="保存"
+      cancelText="取消"
+    >
+      <a-form :label-col="{ span: 6 }" :wrapper-col="{ span: 18 }">
+        <a-form-item label="原设备名称">
+          <span style="color: rgba(255, 255, 255, 0.45);">{{ editingDevice?.model }}</span>
+        </a-form-item>
+        <a-form-item label="自定义名称">
+          <a-input
+            v-model:value="customDeviceName"
+            placeholder="输入自定义名称（留空则使用默认名称）"
+            :maxlength="50"
+            @keyup.enter="saveDeviceName"
+          />
+        </a-form-item>
+      </a-form>
+    </a-modal>
 
     <!-- 页面结构弹窗 -->
     <a-modal
@@ -213,7 +245,8 @@ import {
   ThunderboltFilled,
   ApartmentOutlined,
   CopyOutlined,
-  FileTextOutlined
+  FileTextOutlined,
+  EditOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
 
@@ -227,7 +260,13 @@ const currentDeviceId = ref(null);
 const pageStructureRefreshing = ref(false);
 const screenMirrorType = ref('scrcpy'); // 默认使用 Scrcpy
 
-// 初始化时加载保存的投屏工具类型
+// 自定义设备名称相关
+const editNameModalVisible = ref(false);
+const editingDevice = ref(null);
+const customDeviceName = ref('');
+const deviceCustomNames = ref({});
+
+// 初始化时加载保存的投屏工具类型和自定义设备名称
 onMounted(async () => {
   try {
     const stored = localStorage.getItem('wam_screen_mirror_type');
@@ -240,6 +279,12 @@ onMounted(async () => {
       if (result.success) {
         screenMirrorType.value = result.type;
       }
+    }
+
+    // 加载自定义设备名称
+    const savedNames = localStorage.getItem('wam_device_custom_names');
+    if (savedNames) {
+      deviceCustomNames.value = JSON.parse(savedNames);
     }
   } catch (error) {
     console.error('加载投屏工具类型失败:', error);
@@ -259,6 +304,49 @@ async function handleMirrorTypeChange() {
   } catch (error) {
     message.error('切换失败: ' + error.message);
   }
+}
+
+// 获取设备显示名称（优先使用自定义名称）
+function getDeviceDisplayName(device) {
+  return deviceCustomNames.value[device.id] || device.model;
+}
+
+// 显示编辑设备名称弹窗
+function showEditNameModal(device) {
+  editingDevice.value = device;
+  customDeviceName.value = deviceCustomNames.value[device.id] || '';
+  editNameModalVisible.value = true;
+}
+
+// 保存设备自定义名称
+function saveDeviceName() {
+  if (!editingDevice.value) return;
+
+  const deviceId = editingDevice.value.id;
+
+  if (customDeviceName.value.trim()) {
+    // 保存自定义名称
+    deviceCustomNames.value[deviceId] = customDeviceName.value.trim();
+    message.success('设备名称已保存');
+  } else {
+    // 删除自定义名称，恢复默认
+    delete deviceCustomNames.value[deviceId];
+    message.success('已恢复默认名称');
+  }
+
+  // 保存到 localStorage
+  localStorage.setItem('wam_device_custom_names', JSON.stringify(deviceCustomNames.value));
+
+  editNameModalVisible.value = false;
+  editingDevice.value = null;
+  customDeviceName.value = '';
+}
+
+// 取消编辑
+function cancelEditName() {
+  editNameModalVisible.value = false;
+  editingDevice.value = null;
+  customDeviceName.value = '';
 }
 
 function isDeviceSelected(deviceId) {
@@ -640,16 +728,30 @@ async function handleWifiScrcpy(deviceId) {
   right: 5px;
 }
 
-.status-tag-top {
+.status-and-actions {
   position: absolute;
   top: 0;
   left: 0;
-  font-size: 11px;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   z-index: 1;
+}
+
+.status-tag-top {
+  font-size: 11px;
   border-top-left-radius: 4px;
   border-bottom-right-radius: 4px;
   border-top-right-radius: 0;
   border-bottom-left-radius: 0;
+  margin: 0;
+}
+
+.device-actions-inline {
+  display: flex;
+  gap: 4px;
+  align-items: center;
 }
 
 .device-content {
@@ -676,6 +778,13 @@ async function handleWifiScrcpy(deviceId) {
   gap: 8px;
 }
 
+.device-model-container {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+
 .device-model {
   font-weight: 600;
   font-size: 14px;
@@ -683,6 +792,18 @@ async function handleWifiScrcpy(deviceId) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.edit-name-icon {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.45);
+  cursor: pointer;
+  transition: color 0.2s;
+  flex-shrink: 0;
+}
+
+.edit-name-icon:hover {
+  color: #1890ff;
 }
 
 .battery-tag {
