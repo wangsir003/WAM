@@ -45,6 +45,15 @@
             >
               <FileTextOutlined class="file-icon" />
               <span class="file-path" @click="copyFilePath(file.path)">{{ file.path }}</span>
+              <a-tooltip title="打开文件">
+                <a-button
+                  type="text"
+                  size="small"
+                  :icon="h(FolderOpenOutlined)"
+                  class="open-btn"
+                  @click.stop="openFile(file.path)"
+                />
+              </a-tooltip>
               <a-tooltip title="比对代码">
                 <a-button
                   type="text"
@@ -216,6 +225,26 @@ async function openDiff(filePath) {
     message.error('打开比对工具失败: ' + error.message);
   }
 }
+
+// 打开文件
+async function openFile(filePath) {
+  if (!project.value) {
+    message.error('未选择项目');
+    return;
+  }
+
+  try {
+    const result = await window.electronAPI.openFile(project.value.path, filePath);
+
+    if (result.success) {
+      message.success('已打开文件');
+    } else {
+      message.error('打开文件失败: ' + result.error);
+    }
+  } catch (error) {
+    message.error('打开文件失败: ' + error.message);
+  }
+}
 </script>
 
 <style scoped>
@@ -298,7 +327,8 @@ async function openDiff(filePath) {
   background: rgba(255, 255, 255, 0.08);
 }
 
-.file-item:hover .diff-btn {
+.file-item:hover .diff-btn,
+.file-item:hover .open-btn {
   opacity: 1;
 }
 
@@ -317,11 +347,16 @@ async function openDiff(filePath) {
   cursor: pointer;
 }
 
+.open-btn,
 .diff-btn {
   flex-shrink: 0;
   opacity: 0;
   transition: opacity 0.2s;
   color: #858585;
+}
+
+.open-btn:hover {
+  color: #52c41a;
 }
 
 .diff-btn:hover {

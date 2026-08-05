@@ -3,9 +3,8 @@ import { spawn, exec } from 'child_process';
 import { createHash } from 'crypto';
 import { readFile, readdir, stat, writeFile, mkdir, unlink, access } from 'fs/promises';
 import { createWriteStream } from 'fs';
-import { join, basename } from 'path';
+import { join, basename, dirname, isAbsolute, relative } from 'path';
 import { fileURLToPath } from 'url';
-import { dirname } from 'path';
 import { homedir } from 'os';
 import { existsSync } from 'fs';
 import { promisify } from 'util';
@@ -3628,7 +3627,9 @@ ipcMain.handle('open-diff-tool', async (event, { projectPath, filePath }) => {
     console.log('打开比对工具 - 项目路径:', projectPath);
     console.log('打开比对工具 - 文件路径:', filePath);
 
-    const fullFilePath = join(projectPath, filePath);
+    // 判断 filePath 是否已经是绝对路径
+    const isAbsoluteFilePath = isAbsolute(filePath);
+    const fullFilePath = isAbsoluteFilePath ? filePath : join(projectPath, filePath);
     console.log('完整文件路径:', fullFilePath);
 
     // 检查文件是否存在
@@ -3642,9 +3643,14 @@ ipcMain.handle('open-diff-tool', async (event, { projectPath, filePath }) => {
 
     console.log('文件存在，获取 Git HEAD 版本...');
 
+    // 计算相对于项目的路径（用于 git 命令）
+    const relativeFilePath = isAbsoluteFilePath ? relative(projectPath, filePath) : filePath;
+    // Git 命令需要使用正斜杠路径
+    const gitFilePath = relativeFilePath.replace(/\\/g, '/');
+
     // 获取 Git HEAD 版本的文件内容
     const { stdout: headContent, stderr: gitError } = await execAsync(
-      `git show HEAD:"${filePath}"`,
+      `git show HEAD:"${gitFilePath}"`,
       {
         cwd: projectPath,
         encoding: 'utf8',
@@ -3749,6 +3755,52 @@ ipcMain.handle('open-diff-tool', async (event, { projectPath, filePath }) => {
     return { success: true };
   } catch (error) {
     console.error('打开比对工具失败:', error);
+    return {
+      success: false,
+      error: error.message
+    };
+  }
+});
+
+// 直接打开文件（不比对）
+ipcMain.handle('open-file', async (event, { projectPath, filePath }) => {
+  try {
+    console.log('打开文件 - 项目路径:', projectPath);
+    console.log('打开文件 - 文件路径:', filePath);
+
+    // 判断 filePath 是否已经是绝对路径
+    const isAbsoluteFilePath = isAbsolute(filePath);
+    const fullFilePath = isAbsoluteFilePath ? filePath : join(projectPath, filePath);
+    console.log('完整文件路径:', fullFilePath);
+
+    // 检查文件是否存在
+    if (!existsSync(fullFilePath)) {
+      console.error('文件不存在:', fullFilePath);
+      return {
+        success: false,
+        error: `文件不存在: ${filePath}\n完整路径: ${fullFilePath}\n请检查文件路径是否正确`
+      };
+    }
+
+    console.log('文件存在，尝试打开...');
+
+    // 获取 WinMerge 路径
+    const winMergePath = await getWinMergePath();
+
+    if (!winMergePath) {
+      // WinMerge 不可用，尝试使用系统默认程序
+      console.log('WinMerge 不可用，使用系统默认程序打开文件');
+      await shell.openPath(fullFilePath);
+      return { success: true };
+    }
+
+    // 使用 WinMerge 打开单个文件
+    console.log('使用 WinMerge 打开文件');
+    spawn(winMergePath, [fullFilePath], { detached: true, stdio: 'ignore' }).unref();
+
+    return { success: true };
+  } catch (error) {
+    console.error('打开文件失败:', error);
     return {
       success: false,
       error: error.message

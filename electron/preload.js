@@ -82,5 +82,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Git 操作
   getGitStatus: (projectPath) => ipcRenderer.invoke('get-git-status', projectPath),
-  openDiffTool: (projectPath, filePath) => ipcRenderer.invoke('open-diff-tool', { projectPath, filePath })
+  openDiffTool: (projectPath, filePath) => ipcRenderer.invoke('open-diff-tool', { projectPath, filePath }),
+  openFile: (projectPath, filePath) => ipcRenderer.invoke('open-file', { projectPath, filePath })
 });

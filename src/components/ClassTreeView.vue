@@ -35,13 +35,25 @@
           :show-icon="true"
           blockNode
         >
-          <template #title="{ title, isClass, fullPath }">
-            <span
-              :class="['tree-node-title', { 'class-node': isClass, 'package-node': !isClass }]"
-              @click="handleNodeClick(title, isClass, fullPath)"
-            >
-              {{ title }}
-            </span>
+          <template #title="nodeData">
+            <div class="tree-node-wrapper">
+              <span
+                :class="['tree-node-title', { 'class-node': nodeData.isClass, 'package-node': !nodeData.isClass }]"
+                @click="handleNodeClick(nodeData.isClass, nodeData.filePath)"
+                @dblclick="handleNodeDoubleClick(nodeData.isClass, nodeData.filePath)"
+              >
+                {{ nodeData.title }}
+              </span>
+              <a-tooltip v-if="nodeData.isClass && nodeData.filePath" title="打开文件">
+                <a-button
+                  type="text"
+                  size="small"
+                  :icon="h(FolderOpenOutlined)"
+                  class="open-file-btn"
+                  @click.stop="openFile(nodeData.filePath)"
+                />
+              </a-tooltip>
+            </div>
           </template>
           <template #icon="{ isClass }">
             <FileTextOutlined v-if="isClass" style="color: #52c41a;" />
@@ -62,7 +74,8 @@ import {
   ClearOutlined,
   ReloadOutlined,
   FileTextOutlined,
-  FolderOutlined
+  FolderOutlined,
+  FolderOpenOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
 import { ClassSearchEngine } from '@/utils/classSearchEngine';
@@ -92,13 +105,17 @@ watch(searchText, (newValue, _oldValue, onCleanup) => {
 });
 
 // 监听项目切换，自动刷新树
-watch(() => projectStore.selectedProject, (newProject) => {
+watch(() => projectStore.selectedProject, (newProject, oldProject) => {
+  // 先清空所有数据，避免 Ant Design Vue 树组件渲染错误
+  treeData.value = [];
+  rawClasses.value = [];
+  expandedKeys.value = [];
+
   if (newProject) {
-    refreshTree();
-  } else {
-    treeData.value = [];
-    rawClasses.value = [];
-    expandedKeys.value = [];
+    // 使用 nextTick 确保 DOM 更新后再加载新数据
+    setTimeout(() => {
+      refreshTree();
+    }, 0);
   }
 }, { immediate: true });
 
@@ -299,14 +316,42 @@ function onExpand(keys) {
   autoExpandParent.value = false;
 }
 
-// 点击节点复制类名
-function handleNodeClick(title, isClass, fullPath) {
-  if (isClass && fullPath) {
-    navigator.clipboard.writeText(fullPath).then(() => {
-      message.success(`已复制: ${fullPath}`);
+// 点击节点复制文件路径
+function handleNodeClick(isClass, filePath) {
+  if (isClass && filePath) {
+    navigator.clipboard.writeText(filePath).then(() => {
+      message.success(`已复制路径: ${filePath}`);
     }).catch(() => {
       message.error('复制失败');
     });
+  }
+}
+
+// 双击节点打开文件
+async function handleNodeDoubleClick(isClass, filePath) {
+  if (isClass && filePath) {
+    await openFile(filePath);
+  }
+}
+
+// 打开文件（使用比对工具）
+async function openFile(filePath) {
+  const project = projectStore.selectedProject;
+  if (!project) {
+    message.error('未选择项目');
+    return;
+  }
+
+  try {
+    const result = await window.electronAPI.openFile(project.path, filePath);
+
+    if (result.success) {
+      message.success('已打开文件');
+    } else {
+      message.error('打开文件失败: ' + result.error);
+    }
+  } catch (error) {
+    message.error('打开文件失败: ' + error.message);
   }
 }
 </script>
@@ -429,6 +474,32 @@ function handleNodeClick(title, isClass, fullPath) {
 
 :global(.ant-theme-dark) .tree-node-title.package-node {
   color: #9cdcfe;
+}
+
+/* 树节点包装器 */
+.tree-node-wrapper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tree-node-wrapper .open-file-btn {
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.2s;
+  color: #858585;
+  padding: 0 4px;
+  height: 20px;
+  min-width: 20px;
+}
+
+.tree-content :deep(.ant-tree-node-content-wrapper:hover) .open-file-btn {
+  opacity: 1;
+}
+
+.tree-node-wrapper .open-file-btn:hover {
+  color: #1890ff;
+  background: rgba(24, 144, 255, 0.1);
 }
 
 /* 图标颜色 */
