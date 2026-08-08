@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 项目管理
   parseProjectInfo: (projectPath) => ipcRenderer.invoke('parse-project-info', projectPath),
+  detectProjectType: (projectPath, projectInfo) => ipcRenderer.invoke('detect-project-type', projectPath, projectInfo),
 
   // 设备管理
   getAdbDevices: () => ipcRenderer.invoke('get-adb-devices'),
@@ -82,6 +83,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Git 操作
   getGitStatus: (projectPath) => ipcRenderer.invoke('get-git-status', projectPath),
+  getGitBranches: (projectPath) => ipcRenderer.invoke('get-git-branches', projectPath),
+  gitCheckoutBranch: (projectPath, branchName) => ipcRenderer.invoke('git-checkout-branch', projectPath, branchName),
+  gitCheckoutRemoteBranch: (projectPath, branchName) => ipcRenderer.invoke('git-checkout-remote-branch', projectPath, branchName),
+  gitCommit: (projectPath, files, message) => ipcRenderer.invoke('git-commit', projectPath, files, message),
+  gitPull: (projectPath) => ipcRenderer.invoke('git-pull', projectPath),
+  gitPush: (projectPath, localBranch, remoteBranch) => ipcRenderer.invoke('git-push', projectPath, localBranch, remoteBranch),
   openDiffTool: (projectPath, filePath) => ipcRenderer.invoke('open-diff-tool', { projectPath, filePath }),
-  openFile: (projectPath, filePath) => ipcRenderer.invoke('open-file', { projectPath, filePath })
+  openFile: (projectPath, filePath) => ipcRenderer.invoke('open-file', { projectPath, filePath }),
+
+  // ChatGPT 配置
+  loadChatGPTConfig: () => ipcRenderer.invoke('load-chatgpt-config'),
+  saveChatGPTConfig: (config) => ipcRenderer.invoke('save-chatgpt-config', config)
 });

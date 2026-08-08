@@ -16,23 +16,39 @@
 
     <template #extra>
       <a-space>
-        <a-button
-          v-if="project && !project.isApkOnly"
-          type="primary"
-          :icon="h(ThunderboltOutlined)"
-          :loading="building"
-          @click="buildAndInstall"
-          :disabled="!project || !hasSelectedDevices"
-        >
-          运行
-        </a-button>
-        <a-button
-          :icon="h(PoweroffOutlined)"
-          :disabled="!project || !project.packageName || !hasSelectedDevices"
-          @click="stopApp"
-        >
-          停止
-        </a-button>
+        <!-- 运行按钮 - 绿色实心三角形 -->
+        <a-tooltip title="运行项目 (Build & Install & Launch)">
+          <a-button
+            v-if="project && !project.isApkOnly"
+            type="text"
+            :class="['icon-run-button', { 'disabled': !project || !hasSelectedDevices || building }]"
+            :loading="building"
+            @click="buildAndInstall"
+            :disabled="!project || !hasSelectedDevices"
+            size="large"
+          >
+            <template #icon>
+              <svg class="run-icon-triangle" width="29" height="29" viewBox="0 0 20 20">
+                <path d="M 14 4 L 14 16 L 4 10 Z" stroke-linejoin="round" stroke-linecap="round" />
+              </svg>
+            </template>
+          </a-button>
+        </a-tooltip>
+
+        <!-- 停止按钮 - 红色实心圆角方形 -->
+        <a-tooltip title="停止应用">
+          <a-button
+            type="text"
+            :class="['icon-stop-button', { 'disabled': !project || !project.packageName || !hasSelectedDevices }]"
+            :disabled="!project || !project.packageName || !hasSelectedDevices"
+            @click="stopApp"
+            size="large"
+          >
+            <template #icon>
+              <div class="stop-icon-square"></div>
+            </template>
+          </a-button>
+        </a-tooltip>
         <a-button
           :icon="h(UploadOutlined)"
           :loading="installing"
@@ -52,6 +68,11 @@
         <a-tooltip :title="project?.isApkOnly ? 'APK 项目不支持查看类结构' : '查看类结构'">
           <div class="tree-view-btn" @click="openClassTree" :class="{ 'disabled': !project || project?.isApkOnly }">
             <ApartmentOutlined class="tree-view-icon" />
+          </div>
+        </a-tooltip>
+        <a-tooltip :title="project?.gitRemote ? 'Git 变更管理' : '项目未关联 Git 仓库'">
+          <div class="git-view-btn" @click="openGitPanel" :class="{ 'disabled': !project || !project?.gitRemote }">
+            <GitlabOutlined class="git-view-icon" />
           </div>
         </a-tooltip>
         <a-tooltip title="打开 Claude AI">
@@ -107,7 +128,7 @@
           <a-tag v-else color="warning">未识别</a-tag>
         </a-descriptions-item>
 
-        <a-descriptions-item v-if="project.gitBranch" label="当前分支">
+        <a-descriptions-item v-if="project.gitBranch" label="当前分支" :span="project.gitRemote ? 2 : 2">
           <a-tag color="blue">
             <BranchesOutlined />
             {{ project.gitBranch }}
@@ -187,7 +208,11 @@ import {
   FileTextOutlined,
   AppstoreOutlined,
   FolderOutlined,
-  ApartmentOutlined
+  ApartmentOutlined,
+  PlayCircleFilled,
+  StopOutlined,
+  GitlabOutlined,
+  CaretRightFilled
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
 
@@ -221,6 +246,7 @@ async function buildAndInstall() {
 
   building.value = true;
   projectStore.setRunning(true); // 开始运行
+  projectStore.switchToRunLog(); // 自动切换到运行日志
 
   try {
     message.info('开始编译项目...');
@@ -629,10 +655,32 @@ function openClassTree() {
     return;
   }
 
+  // 切换到类树tab
+  projectStore.setActiveLogTab('classTree');
   // 设置运行状态，显示右侧区域
   projectStore.setRunning(true);
 
   message.success(`正在加载 ${project.value.appName || project.value.customName} 的类结构...`);
+}
+
+// 打开 Git 面板
+function openGitPanel() {
+  if (!project.value) {
+    message.warning('请先选择一个项目');
+    return;
+  }
+
+  if (!project.value.gitRemote) {
+    message.warning('该项目未关联 Git 仓库');
+    return;
+  }
+
+  // 切换到Git tab
+  projectStore.setActiveLogTab('git');
+  // 设置运行状态，显示右侧区域
+  projectStore.setRunning(true);
+
+  message.success(`正在加载 Git 变更管理...`);
 }
 </script>
 
@@ -663,6 +711,7 @@ function openClassTree() {
   justify-content: center;
   background: rgba(102, 126, 234, 0.05);
   border: 1px solid rgba(102, 126, 234, 0.1);
+  padding: 6px;
 }
 
 .claude-ai-btn:hover {
@@ -685,8 +734,8 @@ function openClassTree() {
 }
 
 .claude-ai-icon {
-  width: 16px;
-  height: 16px;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   filter: brightness(0) invert(1);
 }
@@ -755,7 +804,126 @@ function openClassTree() {
   color: rgba(102, 126, 234, 0.8);
 }
 
+.git-view-btn {
+  width: 32px;
+  height: 32px;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  border-radius: 6px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(102, 126, 234, 0.05);
+  border: 1px solid rgba(102, 126, 234, 0.1);
+}
+
+.git-view-btn:hover {
+  background: rgba(102, 126, 234, 0.15);
+  transform: scale(1.05);
+  border-color: rgba(102, 126, 234, 0.2);
+}
+
+.git-view-btn.disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+  background: rgba(102, 126, 234, 0.05);
+  border-color: rgba(102, 126, 234, 0.1);
+}
+
+.git-view-btn.disabled:hover {
+  background: rgba(102, 126, 234, 0.05);
+  transform: none;
+  border-color: rgba(102, 126, 234, 0.1);
+}
+
+.git-view-icon {
+  font-size: 16px;
+  color: rgba(102, 126, 234, 0.8);
+}
+
 .no-project-tip {
   padding: 40px 20px;
 }
+
+/* Android Studio 风格的运行和停止图标按钮 */
+.icon-run-button {
+  padding: 4px;
+  border-radius: 6px;
+  transition: all 0.3s;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.icon-run-button:not(.disabled) .run-icon-triangle {
+  display: block;
+  width: 29px;
+  height: 29px;
+  fill: #43A047; /* 更深的绿色 */
+  transition: all 0.3s;
+  stroke: #43A047;
+  stroke-width: 1.5;
+}
+
+.icon-run-button:not(.disabled):hover {
+  background: rgba(67, 160, 71, 0.1);
+}
+
+.icon-run-button:not(.disabled):hover .run-icon-triangle {
+  fill: #66BB6A; /* hover时变亮绿色 */
+  stroke: #66BB6A;
+  transform: scale(1.1);
+}
+
+.icon-run-button.disabled .run-icon-triangle {
+  display: block;
+  width: 29px;
+  height: 29px;
+  fill: #43A047;
+  stroke: #43A047;
+  stroke-width: 1.5;
+  opacity: 0.3; /* 禁用时透明度0.3 */
+}
+
+.icon-stop-button {
+  padding: 4px;
+  border-radius: 6px;
+  transition: all 0.3s;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.icon-stop-button:not(.disabled) .stop-icon-square {
+  width: 20px;
+  height: 20px;
+  background: #E53935; /* 红色 */
+  border-radius: 4px;
+  transition: all 0.3s;
+}
+
+.icon-stop-button:not(.disabled):hover {
+  background: rgba(229, 57, 53, 0.1);
+}
+
+.icon-stop-button:not(.disabled):hover .stop-icon-square {
+  background: #EF5350; /* hover时变亮红色 */
+  transform: scale(1.1);
+}
+
+.icon-stop-button.disabled .stop-icon-square {
+  width: 20px;
+  height: 20px;
+  background: #E53935;
+  border-radius: 4px;
+  opacity: 0.3; /* 禁用时透明度0.3 */
+}
+
+/* 图标过渡动画 */
+.run-icon-triangle,
+.stop-icon-square {
+  transition: all 0.3s ease;
+}
+
 </style>

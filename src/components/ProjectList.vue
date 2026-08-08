@@ -1,8 +1,28 @@
 <template>
-  <div class="project-list">
+  <div class="project-list-container">
+    <!-- 项目类型 Tab -->
+    <div v-if="!collapsed" class="project-type-tabs">
+      <a-tabs
+        v-model:activeKey="activeTypeTab"
+        size="small"
+        @change="handleTabChange"
+        class="custom-tabs"
+      >
+        <a-tab-pane key="android" :tab="getTabLabel('android')">
+        </a-tab-pane>
+        <a-tab-pane key="web" :tab="getTabLabel('web')">
+        </a-tab-pane>
+        <a-tab-pane key="backend" :tab="getTabLabel('backend')">
+        </a-tab-pane>
+        <a-tab-pane key="other" :tab="getTabLabel('other')">
+        </a-tab-pane>
+      </a-tabs>
+    </div>
+
+    <div class="project-list">
     <draggable
-      v-if="projectStore.projects.length > 0"
-      v-model="projectStore.projects"
+      v-if="projectStore.filteredProjects.length > 0"
+      v-model="projectStore.filteredProjects"
       item-key="id"
       :animation="200"
       handle=".drag-handle"
@@ -18,8 +38,11 @@
           <div v-if="!collapsed" class="project-info">
             <div class="project-name">
               <img v-if="item.appIcon" :src="item.appIcon" class="app-icon" />
-              <FolderOutlined v-else-if="!item.isApkOnly" class="project-icon-default" />
-              <FileOutlined v-else class="project-icon-default" />
+              <component
+                v-else
+                :is="getProjectTypeIcon(item.type)"
+                :class="['project-icon-default', `type-${item.type}`]"
+              />
               <div class="name-wrapper">
                 <div class="custom-name">{{ item.appName || item.customName }}</div>
                 <div v-if="item.appName && item.name !== item.appName" class="app-name-subtitle">
@@ -44,8 +67,10 @@
             <div class="project-collapsed">
               <div class="project-icon">
                 <img v-if="item.appIcon" :src="item.appIcon" class="app-icon-small" />
-                <FolderOutlined v-else-if="!item.isApkOnly" />
-                <FileOutlined v-else />
+                <component
+                  v-else
+                  :is="getProjectTypeIcon(item.type)"
+                />
               </div>
               <div class="project-folder-name">
                 {{ item.appName || item.name }}
@@ -61,7 +86,7 @@
 
     <a-empty
       v-else
-      description="暂无项目"
+      :description="getEmptyDescription()"
       :image="Empty.PRESENTED_IMAGE_SIMPLE"
       class="empty-list"
     />
@@ -91,6 +116,7 @@
         </a-menu>
       </template>
     </a-dropdown>
+    </div>
 
     <!-- 重命名对话框 -->
     <a-modal
@@ -108,7 +134,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue';
+import { ref, computed, h } from 'vue';
 import { message, Modal, Empty } from 'ant-design-vue';
 import {
   FolderOutlined,
@@ -118,16 +144,24 @@ import {
   FolderOpenOutlined,
   DeleteOutlined,
   ReloadOutlined,
-  DragOutlined
+  DragOutlined,
+  AndroidOutlined,
+  GlobalOutlined,
+  ApiOutlined,
+  FileZipOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
 import draggable from 'vuedraggable';
+import { ProjectType, ProjectTypeConfig } from '@/utils/projectTypeDetector.js';
 
 defineProps({
   collapsed: Boolean
 });
 
 const projectStore = useProjectStore();
+
+// Tab 相关
+const activeTypeTab = ref('android');  // 默认选中 Android
 
 // 右键菜单相关
 const contextMenuVisible = ref(false);
@@ -138,6 +172,59 @@ const selectedContextProject = ref(null);
 // 重命名相关
 const renameModalVisible = ref(false);
 const newProjectName = ref('');
+
+// Tab 切换处理
+function handleTabChange(key) {
+  projectStore.setProjectTypeFilter(key);
+}
+
+// 获取 Tab 标签（带数量）
+function getTabLabel(type) {
+  const stats = projectStore.projectTypeStats;
+  const count = stats[type] || 0;
+
+  const labels = {
+    android: 'Android',
+    web: 'Web',
+    backend: '后端',
+    other: '其他'
+  };
+
+  return `${labels[type]} (${count})`;
+}
+
+// 获取项目类型图标
+function getProjectTypeIcon(type) {
+  const iconMap = {
+    [ProjectType.ANDROID]: AndroidOutlined,
+    [ProjectType.WEB]: GlobalOutlined,
+    [ProjectType.BACKEND]: ApiOutlined,
+    [ProjectType.APK]: FileZipOutlined,
+    [ProjectType.OTHER]: FolderOutlined
+  };
+  return iconMap[type] || FolderOutlined;
+}
+
+// 获取项目类型颜色
+function getProjectTypeColor(type) {
+  return ProjectTypeConfig[type]?.color || '#95A5A6';
+}
+
+// 获取项目类型标签
+function getProjectTypeLabel(type) {
+  return ProjectTypeConfig[type]?.label || '其他';
+}
+
+// 获取空状态描述
+function getEmptyDescription() {
+  const typeLabels = {
+    android: '暂无 Android 项目',
+    web: '暂无 Web 项目',
+    backend: '暂无后端项目',
+    other: '暂无其他类型项目'
+  };
+  return typeLabels[activeTypeTab.value] || '暂无项目';
+}
 
 function selectProject(projectId) {
   projectStore.selectProject(projectId);
@@ -246,9 +333,44 @@ function onDragEnd() {
 </script>
 
 <style scoped>
+.project-list-container {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.project-type-tabs {
+  padding: 8px 12px 0 12px;
+  background: #141414;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.project-type-tabs :deep(.ant-tabs-nav) {
+  margin-bottom: 0;
+}
+
+.project-type-tabs :deep(.ant-tabs-tab) {
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 12px;
+  padding: 6px 8px;
+}
+
+.project-type-tabs :deep(.ant-tabs-tab:hover) {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.project-type-tabs :deep(.ant-tabs-tab-active) {
+  color: #1890ff;
+}
+
+.project-type-tabs :deep(.ant-tabs-ink-bar) {
+  background: #1890ff;
+}
+
 .project-list {
-  height: calc(100vh - 180px);
+  flex: 1;
   overflow-y: auto;
+  padding-top: 4px;
 }
 
 .draggable-list {
@@ -264,6 +386,11 @@ function onDragEnd() {
   background: #141414;
   margin-bottom: 4px;
   border-radius: 4px;
+}
+
+/* 收起状态下减少左右 padding */
+.project-item:has(.project-collapsed) {
+  padding: 10px 6px;
 }
 
 .project-item:hover {
@@ -324,6 +451,35 @@ function onDragEnd() {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
 }
 
+/* 项目类型图标颜色 */
+.project-icon-default.type-android {
+  color: #3DDC84;
+}
+
+.project-icon-default.type-web {
+  color: #61DAFB;
+}
+
+.project-icon-default.type-backend {
+  color: #FF6B6B;
+}
+
+.project-icon-default.type-apk {
+  color: #F39C12;
+}
+
+.project-icon-default.type-other {
+  color: #95A5A6;
+}
+
+/* 类型标签 */
+.type-tag {
+  font-size: 10px;
+  padding: 0 4px;
+  margin-left: 4px;
+  border-radius: 2px;
+}
+
 .project-info {
   width: 100%;
 }
@@ -365,9 +521,9 @@ function onDragEnd() {
 }
 
 .app-icon-small {
-  width: 24px;
-  height: 24px;
-  border-radius: 4px;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
   object-fit: cover;
 }
 
@@ -406,7 +562,7 @@ function onDragEnd() {
 }
 
 .project-collapsed .project-icon {
-  font-size: 20px;
+  font-size: 28px;
   color: #1890ff;
   cursor: pointer;
   transition: all 0.3s;
@@ -418,12 +574,12 @@ function onDragEnd() {
 }
 
 .project-folder-name {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: rgba(255, 255, 255, 0.85);
   text-align: center;
   line-height: 1.3;
-  max-width: 56px;
+  max-width: 100%;
   word-break: break-word;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { ref, computed } from 'vue';
+import { useSecurityStore } from './security';
 
 export const useClaudeStore = defineStore('claude', () => {
   // Claude 配置状态
@@ -42,10 +43,13 @@ export const useClaudeStore = defineStore('claude', () => {
     ]
   });
 
-  // 安全设置
-  const security = ref({
-    hint: '',
-    password: ''
+  // 安全设置（委托给共享的 security store）
+  const security = computed(() => {
+    const securityStore = useSecurityStore();
+    return {
+      hint: securityStore.hint,
+      password: securityStore.password
+    };
   });
 
   // 更新配置
@@ -72,10 +76,10 @@ export const useClaudeStore = defineStore('claude', () => {
     saveToStorage();
   }
 
-  // 更新安全设置
+  // 更新安全设置（委托给共享的 security store）
   function updateSecurity(newSecurity) {
-    security.value = { ...security.value, ...newSecurity };
-    localStorage.setItem('wam_claude_security', JSON.stringify(security.value));
+    const securityStore = useSecurityStore();
+    securityStore.updateSecurity(newSecurity);
   }
 
   // 获取当前选中的密钥
@@ -117,13 +121,17 @@ export const useClaudeStore = defineStore('claude', () => {
       };
     }
 
-    // 加载安全设置
+    // 迁移旧的安全设置到新的共享 store
     const storedSecurity = localStorage.getItem('wam_claude_security');
     if (storedSecurity) {
       try {
-        security.value = JSON.parse(storedSecurity);
+        const oldSecurity = JSON.parse(storedSecurity);
+        const securityStore = useSecurityStore();
+        securityStore.updateSecurity(oldSecurity);
+        // 迁移后删除旧数据
+        localStorage.removeItem('wam_claude_security');
       } catch (e) {
-        console.error('Failed to load security settings:', e);
+        console.error('Failed to migrate security settings:', e);
       }
     }
   }

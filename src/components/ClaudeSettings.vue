@@ -40,62 +40,14 @@
 
               <!-- 密钥管理区域 -->
               <a-form-item label="API 密钥管理">
-                <div class="api-keys-section">
-                  <div
-                    v-for="(key, index) in localConfig.apiKeys"
-                    :key="index"
-                    :class="['api-key-item', { selected: localConfig.selectedKeyIndex === index }]"
-                    @click="selectKey(index)"
-                  >
-                    <a-radio
-                      :checked="localConfig.selectedKeyIndex === index"
-                      class="key-radio"
-                    />
-
-                    <span class="key-alias">{{ key.alias || `密钥 ${index + 1}` }}</span>
-
-                    <span class="key-token-masked">{{ maskToken(key.token) }}</span>
-
-                    <a-space class="key-actions" @click.stop>
-                      <a-button
-                        type="text"
-                        @click="viewKey(index)"
-                        :icon="h(EyeOutlined)"
-                        title="查看密钥"
-                        size="small"
-                        class="action-btn"
-                      />
-                      <a-button
-                        type="text"
-                        @click="copyKey(index)"
-                        :icon="h(CopyOutlined)"
-                        title="复制密钥"
-                        size="small"
-                        class="action-btn"
-                      />
-                      <a-button
-                        v-if="localConfig.apiKeys.length > 1"
-                        danger
-                        type="text"
-                        @click="removeKey(index)"
-                        :icon="h(DeleteOutlined)"
-                        title="删除密钥"
-                        size="small"
-                        class="action-btn"
-                      />
-                    </a-space>
-                  </div>
-
-                  <a-button
-                    type="dashed"
-                    block
-                    @click="showAddKeyModal = true"
-                    :icon="h(PlusOutlined)"
-                    class="add-key-btn"
-                  >
-                    添加新密钥
-                  </a-button>
-                </div>
+                <ApiKeyManager
+                  :api-keys="localConfig.apiKeys"
+                  :selected-key-index="localConfig.selectedKeyIndex"
+                  @select="selectKey"
+                  @remove="removeKey"
+                  @add="showAddKeyModal = true"
+                  style="--primary-color: #667eea;"
+                />
                 <template #extra>
                   <span style="color: rgba(0, 0, 0, 0.45);">管理多个 API 密钥，选择一个作为当前使用的密钥</span>
                 </template>
@@ -212,77 +164,7 @@
     </a-card>
 
     <!-- 安全设置弹窗 -->
-    <a-modal
-      v-model:open="showSecurityModal"
-      title="安全设置"
-      @ok="saveSecuritySettings"
-      okText="保存"
-      cancelText="取消"
-      width="500px"
-    >
-      <a-form layout="vertical">
-        <a-alert
-          message="密钥保护"
-          description="设置后，查看和复制密钥时需要验证提示词和密码"
-          type="info"
-          show-icon
-          style="margin-bottom: 20px;"
-        />
-
-        <a-form-item label="提示词">
-          <a-input
-            v-model:value="securitySettings.hint"
-            placeholder="例如：我的生日"
-            size="large"
-          />
-          <template #extra>
-            <span style="color: #666; font-size: 13px;">设置一个容易记住的提示词</span>
-          </template>
-        </a-form-item>
-
-        <a-form-item label="保护密码">
-          <a-input-password
-            v-model:value="securitySettings.password"
-            placeholder="输入保护密码"
-            size="large"
-            :visibilityToggle="false"
-          />
-          <template #extra>
-            <span style="color: #666; font-size: 13px;">留空则不启用密钥保护</span>
-          </template>
-        </a-form-item>
-      </a-form>
-    </a-modal>
-
-    <!-- 验证弹窗 -->
-    <a-modal
-      v-model:open="showVerifyModal"
-      title="验证身份"
-      @ok="handleVerify"
-      okText="验证"
-      cancelText="取消"
-      width="400px"
-    >
-      <a-form layout="vertical">
-        <a-alert
-          v-if="claudeStore.security.hint"
-          :message="`提示：${claudeStore.security.hint}`"
-          type="info"
-          show-icon
-          style="margin-bottom: 20px;"
-        />
-
-        <a-form-item label="请输入保护密码">
-          <a-input-password
-            v-model:value="verifyPassword"
-            placeholder="输入密码"
-            size="large"
-            :visibilityToggle="false"
-            @pressEnter="handleVerify"
-          />
-        </a-form-item>
-      </a-form>
-    </a-modal>
+    <SecuritySettingsModal v-model:visible="showSecurityModal" />
 
     <!-- 查看密钥弹窗 -->
     <a-modal
@@ -351,7 +233,7 @@
 </template>
 
 <script setup>
-import { ref, h } from 'vue';
+import { ref, h, onMounted } from 'vue';
 import { message } from 'ant-design-vue';
 import {
   SaveOutlined,
@@ -366,10 +248,14 @@ import {
   CopyOutlined
 } from '@ant-design/icons-vue';
 import { useClaudeStore } from '@/stores/claude';
+import { useSecurityStore } from '@/stores/security';
+import ApiKeyManager from './ApiKeyManager.vue';
+import SecuritySettingsModal from './SecuritySettingsModal.vue';
 
 const emit = defineEmits(['backToProjects']);
 
 const claudeStore = useClaudeStore();
+const securityStore = useSecurityStore();
 
 // 本地配置（深拷贝，避免直接修改 store）
 const localConfig = ref(JSON.parse(JSON.stringify(claudeStore.config)));
@@ -391,17 +277,8 @@ if (!localConfig.value.apiKeys) {
 
 // 安全设置
 const showSecurityModal = ref(false);
-const securitySettings = ref({
-  hint: claudeStore.security?.hint || '',
-  password: claudeStore.security?.password || ''
-});
 
-// 验证相关
-const showVerifyModal = ref(false);
-const verifyPassword = ref('');
-const pendingAction = ref(null); // { type: 'view' | 'copy', index: number }
-
-// 查看密钥
+// 查看密钥（保留用于非密钥管理器部分的功能）
 const showKeyModal = ref(false);
 const viewedKey = ref('');
 
@@ -412,11 +289,10 @@ const newKey = ref({
   token: ''
 });
 
-// 隐藏密钥显示
-function maskToken(token) {
-  if (!token || token.length < 12) return '***';
-  return token.substring(0, 8) + '...' + token.substring(token.length - 4);
-}
+// 加载安全设置
+onMounted(() => {
+  securityStore.loadFromLocalStorage();
+});
 
 // 保存设置
 function saveSettings() {
@@ -500,45 +376,6 @@ function selectKey(index) {
   localConfig.value.selectedKeyIndex = index;
 }
 
-// 查看密钥
-function viewKey(index) {
-  if (needsVerification()) {
-    pendingAction.value = { type: 'view', index };
-    verifyPassword.value = '';
-    showVerifyModal.value = true;
-  } else {
-    doViewKey(index);
-  }
-}
-
-// 复制密钥
-function copyKey(index) {
-  if (needsVerification()) {
-    pendingAction.value = { type: 'copy', index };
-    verifyPassword.value = '';
-    showVerifyModal.value = true;
-  } else {
-    doCopyKey(index);
-  }
-}
-
-// 检查是否需要验证
-function needsVerification() {
-  return claudeStore.security?.password && claudeStore.security.password.trim() !== '';
-}
-
-// 执行查看密钥
-function doViewKey(index) {
-  viewedKey.value = localConfig.value.apiKeys[index].token;
-  showKeyModal.value = true;
-}
-
-// 执行复制密钥
-function doCopyKey(index) {
-  const key = localConfig.value.apiKeys[index].token;
-  copyToClipboard(key);
-}
-
 // 复制到剪贴板
 function copyToClipboard(text) {
   if (!text || text.trim() === '') {
@@ -551,36 +388,6 @@ function copyToClipboard(text) {
   }).catch(() => {
     message.error('复制失败');
   });
-}
-
-// 验证密码
-function handleVerify() {
-  if (verifyPassword.value !== claudeStore.security.password) {
-    message.error('密码错误');
-    return;
-  }
-
-  showVerifyModal.value = false;
-
-  if (pendingAction.value) {
-    if (pendingAction.value.type === 'view') {
-      doViewKey(pendingAction.value.index);
-    } else if (pendingAction.value.type === 'copy') {
-      doCopyKey(pendingAction.value.index);
-    }
-    pendingAction.value = null;
-  }
-}
-
-// 保存安全设置
-function saveSecuritySettings() {
-  claudeStore.updateSecurity({
-    hint: securitySettings.value.hint,
-    password: securitySettings.value.password
-  });
-
-  message.success('安全设置已保存');
-  showSecurityModal.value = false;
 }
 </script>
 
@@ -624,105 +431,6 @@ function saveSecuritySettings() {
   background: linear-gradient(135deg, #667eea15 0%, #764ba215 100%);
   border-bottom: 2px solid #667eea;
   font-weight: 600;
-}
-
-/* API Keys Section */
-.api-keys-section {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.api-key-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  background: #fafafa;
-  border-radius: 8px;
-  border: 2px solid #e8e8e8;
-  transition: all 0.3s ease;
-  cursor: pointer;
-}
-
-.api-key-item:hover {
-  background: #f0f0f0;
-  border-color: #d9d9d9;
-}
-
-.api-key-item.selected {
-  background: #e6f0ff;
-  border-color: #667eea;
-  box-shadow: 0 2px 8px rgba(102, 126, 234, 0.15);
-}
-
-.api-key-item.selected .key-alias {
-  color: #667eea;
-  font-weight: 600;
-}
-
-.key-radio {
-  flex-shrink: 0;
-  pointer-events: none;
-}
-
-.key-alias {
-  min-width: 120px;
-  font-weight: 500;
-  color: #262626;
-}
-
-.key-token-masked {
-  flex: 1;
-  font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
-  font-size: 13px;
-  color: #8c8c8c;
-}
-
-.key-actions {
-  flex-shrink: 0;
-}
-
-.action-btn {
-  color: #595959 !important;
-}
-
-.action-btn:hover {
-  color: #667eea !important;
-  background: rgba(102, 126, 234, 0.1) !important;
-}
-
-.key-radio {
-  flex-shrink: 0;
-}
-
-.add-key-btn {
-  margin-top: 8px;
-  height: 40px;
-  border: 2px dashed #d9d9d9;
-  transition: all 0.3s ease;
-}
-
-.add-key-btn:hover {
-  border-color: #667eea;
-  color: #667eea;
-}
-
-/* 查看密钥显示区域 */
-.key-display-area {
-  font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
-  font-size: 14px;
-  color: #262626;
-  background: #fafafa;
-  border: 1px solid #d9d9d9;
-  border-radius: 4px;
-  padding: 8px 12px;
-  line-height: 1.6;
-}
-
-.key-display-area:focus {
-  border-color: #667eea;
-  box-shadow: 0 0 0 2px rgba(102, 126, 234, 0.1);
 }
 
 /* Models Section */

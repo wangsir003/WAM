@@ -9,6 +9,8 @@ import { homedir } from 'os';
 import { existsSync } from 'fs';
 import { promisify } from 'util';
 import { ScreenMirrorManager, ScreenMirrorType } from './screenMirrorStrategy.js';
+import { projectTypeDetector } from './projectTypeDetector.js';
+import { commitGitFiles, readGitChanges } from './gitService.js';
 // 动态导入 app-info-parser 以兼容打包后的环境
 let AppInfoParser;
 try {
@@ -358,7 +360,7 @@ ipcMain.handle('select-apk-file', async () => {
   return result.filePaths[0];
 });
 
-// 3. 解析项目信息（Git + 包名 + 图标 + 应用名）
+// 3. 解析项目信息（Git + 包名 + 图标 + 应用名 + 项目类型）
 ipcMain.handle('parse-project-info', async (event, projectPath) => {
   const result = {
     path: projectPath,
@@ -367,7 +369,8 @@ ipcMain.handle('parse-project-info', async (event, projectPath) => {
     gitBranch: null,
     packageName: null,
     appName: null,
-    appIcon: null
+    appIcon: null,
+    type: null  // 添加项目类型
   };
 
   try {
@@ -399,7 +402,26 @@ ipcMain.handle('parse-project-info', async (event, projectPath) => {
     console.log('应用信息提取失败:', error.message);
   }
 
+  try {
+    // 检测项目类型
+    result.type = await projectTypeDetector.detectProjectType(projectPath, result);
+  } catch (error) {
+    console.log('项目类型检测失败:', error.message);
+    result.type = 'other';  // 默认为 other
+  }
+
   return result;
+});
+
+// 3.1 检测项目类型（独立接口）
+ipcMain.handle('detect-project-type', async (event, projectPath, projectInfo = {}) => {
+  try {
+    const type = await projectTypeDetector.detectProjectType(projectPath, projectInfo);
+    return type;
+  } catch (error) {
+    console.error('项目类型检测失败:', error);
+    return 'other';
+  }
 });
 
 // 4. 获取 ADB 设备列表
@@ -3538,64 +3560,25 @@ ipcMain.handle('get-git-status', async (event, projectPath) => {
       };
     }
 
-    // 执行 git status --porcelain 获取简洁的状态信息
-    const { stdout, stderr } = await execAsync('git status --porcelain', {
-      cwd: projectPath,
-      encoding: 'utf8'
-    });
+    const { changes, warning } = await readGitChanges(projectPath);
+    if (warning) console.warn('Git status 警告:', warning);
 
-    if (stderr) {
-      console.warn('Git status 警告:', stderr);
-    }
-
-    // 解析 git status 输出
-    const changes = [];
-    const lines = stdout.trim().split('\n').filter(line => line.trim());
-
-    for (const line of lines) {
-      if (line.length < 3) continue;
-
-      // Git status --porcelain 格式：XY filename
-      // X 表示暂存区状态，Y 表示工作区状态
-      const statusCode = line.substring(0, 2);
-      let filePath = line.substring(3).trim();
-
-      // 处理可能被引号包裹的文件名（包含特殊字符时Git会加引号）
-      if (filePath.startsWith('"') && filePath.endsWith('"')) {
-        filePath = filePath.substring(1, filePath.length - 1);
-      }
-
-      // 只关注 Java 和 Kotlin 文件
-      if (filePath.endsWith('.java') || filePath.endsWith('.kt')) {
-        let status = 'M'; // 默认为修改
-
-        // 解析状态码
-        if (statusCode.includes('M')) {
-          status = 'M'; // 修改
-        } else if (statusCode.includes('A')) {
-          status = 'A'; // 新增
-        } else if (statusCode.includes('D')) {
-          status = 'D'; // 删除
-        } else if (statusCode.includes('?')) {
-          status = '??'; // 未跟踪（新增）
-        } else if (statusCode.includes('R')) {
-          status = 'R'; // 重命名
-        } else if (statusCode.includes('C')) {
-          status = 'C'; // 复制
-        } else {
-          status = 'MM'; // 多种状态
-        }
-
-        changes.push({
-          path: filePath,
-          status: status
-        });
-      }
+    // 获取当前分支
+    let branch = '';
+    try {
+      const { stdout: branchOutput } = await execAsync('git branch --show-current', {
+        cwd: projectPath,
+        encoding: 'utf8'
+      });
+      branch = branchOutput.trim();
+    } catch (err) {
+      console.warn('获取分支失败:', err);
     }
 
     return {
       success: true,
-      changes: changes
+      changes: changes,
+      branch: branch
     };
   } catch (error) {
     console.error('获取 Git 状态失败:', error);
@@ -3604,6 +3587,187 @@ ipcMain.handle('get-git-status', async (event, projectPath) => {
       error: error.message,
       changes: []
     };
+  }
+});
+
+// 获取 Git 分支信息
+ipcMain.handle('get-git-branches', async (event, projectPath) => {
+  try {
+    const gitDir = join(projectPath, '.git');
+    if (!existsSync(gitDir)) {
+      return { success: false, error: '当前项目不是 Git 仓库' };
+    }
+
+    // 获取本地分支
+    const { stdout: localBranchesOutput } = await execAsync('git branch', {
+      cwd: projectPath,
+      encoding: 'utf8'
+    });
+    const localBranches = localBranchesOutput
+      .split('\n')
+      .map(line => line.trim().replace(/^\*\s+/, ''))
+      .filter(line => line);
+
+    // 获取当前分支
+    const { stdout: currentBranchOutput } = await execAsync('git branch --show-current', {
+      cwd: projectPath,
+      encoding: 'utf8'
+    });
+    const currentBranch = currentBranchOutput.trim();
+
+    // 获取远程分支
+    let remoteBranches = [];
+    try {
+      const { stdout: remoteBranchesOutput } = await execAsync('git branch -r', {
+        cwd: projectPath,
+        encoding: 'utf8'
+      });
+      remoteBranches = remoteBranchesOutput
+        .split('\n')
+        .map(line => line.trim())
+        .filter(line => line && !line.includes('->'))
+        .map(line => line.replace('origin/', ''));
+    } catch (err) {
+      console.warn('获取远程分支失败:', err);
+    }
+
+    // 获取远程地址
+    let remoteUrl = '';
+    try {
+      const { stdout: remoteUrlOutput } = await execAsync('git config --get remote.origin.url', {
+        cwd: projectPath,
+        encoding: 'utf8'
+      });
+      remoteUrl = remoteUrlOutput.trim();
+    } catch (err) {
+      console.warn('获取远程地址失败:', err);
+    }
+
+    return {
+      success: true,
+      localBranches,
+      remoteBranches,
+      currentBranch,
+      remoteUrl
+    };
+  } catch (error) {
+    console.error('获取分支信息失败:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+// 切换到本地分支
+ipcMain.handle('git-checkout-branch', async (event, projectPath, branchName) => {
+  try {
+    const { stdout, stderr } = await execAsync(`git checkout ${branchName}`, {
+      cwd: projectPath,
+      encoding: 'utf8'
+    });
+
+    return {
+      success: true,
+      output: stdout || stderr
+    };
+  } catch (error) {
+    console.error('切换分支失败:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+// 检出远程分支
+ipcMain.handle('git-checkout-remote-branch', async (event, projectPath, branchName) => {
+  try {
+    // 移除 origin/ 前缀
+    const localBranchName = branchName.replace('origin/', '');
+
+    // 先 fetch 远程分支
+    await execAsync('git fetch origin', {
+      cwd: projectPath,
+      encoding: 'utf8'
+    });
+
+    // 检出并创建本地分支跟踪远程分支
+    const { stdout, stderr } = await execAsync(`git checkout -b ${localBranchName} origin/${localBranchName}`, {
+      cwd: projectPath,
+      encoding: 'utf8'
+    });
+
+    return {
+      success: true,
+      output: stdout || stderr
+    };
+  } catch (error) {
+    console.error('检出远程分支失败:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+// Git Commit
+ipcMain.handle('git-commit', async (event, projectPath, files, message) => {
+  try {
+    const result = await commitGitFiles(projectPath, files, message);
+
+    return {
+      success: true,
+      ...result
+    };
+  } catch (error) {
+    console.error('提交失败:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+// Git Pull
+ipcMain.handle('git-pull', async (event, projectPath) => {
+  try {
+    const { stdout, stderr } = await execAsync('git pull', {
+      cwd: projectPath,
+      encoding: 'utf8'
+    });
+
+    return {
+      success: true,
+      output: stdout || stderr
+    };
+  } catch (error) {
+    console.error('拉取失败:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+// Git Push
+ipcMain.handle('git-push', async (event, projectPath, localBranch, remoteBranch) => {
+  try {
+    // 检查远程分支是否存在
+    let remoteBranchExists = false;
+    try {
+      const { stdout } = await execAsync('git branch -r', {
+        cwd: projectPath,
+        encoding: 'utf8'
+      });
+      remoteBranchExists = stdout.includes(`origin/${remoteBranch}`);
+    } catch (err) {
+      console.warn('检查远程分支失败:', err);
+    }
+
+    // 如果远程分支不存在，使用 --set-upstream 创建
+    const pushCommand = remoteBranchExists
+      ? `git push origin ${localBranch}:${remoteBranch}`
+      : `git push --set-upstream origin ${localBranch}:${remoteBranch}`;
+
+    const { stdout, stderr } = await execAsync(pushCommand, {
+      cwd: projectPath,
+      encoding: 'utf8'
+    });
+
+    return {
+      success: true,
+      output: stdout || stderr,
+      createdRemoteBranch: !remoteBranchExists
+    };
+  } catch (error) {
+    console.error('推送失败:', error);
+    return { success: false, error: error.message };
   }
 });
 
@@ -3805,5 +3969,100 @@ ipcMain.handle('open-file', async (event, { projectPath, filePath }) => {
       success: false,
       error: error.message
     };
+  }
+});
+
+// ==================== ChatGPT 配置管理 ====================
+// 获取 Codex 配置文件路径
+function getCodexConfigPath() {
+  const homeDir = homedir();
+  return join(homeDir, '.codex', 'auth.json');
+}
+
+// 获取本地配置文件路径（存储所有密钥）
+function getLocalChatGPTConfigPath() {
+  const userDataPath = app.getPath('userData');
+  return join(userDataPath, 'chatgpt-config.json');
+}
+
+// 加载 ChatGPT 配置
+ipcMain.handle('load-chatgpt-config', async () => {
+  try {
+    const localConfigPath = getLocalChatGPTConfigPath();
+
+    // 尝试加载本地配置
+    if (existsSync(localConfigPath)) {
+      const data = await readFile(localConfigPath, 'utf-8');
+      return JSON.parse(data);
+    }
+
+    // 如果本地配置不存在，尝试从 .codex/auth.json 读取
+    const codexConfigPath = getCodexConfigPath();
+    if (existsSync(codexConfigPath)) {
+      const data = await readFile(codexConfigPath, 'utf-8');
+      const codexConfig = JSON.parse(data);
+
+      if (codexConfig.OPENAI_API_KEY) {
+        return {
+          apiKeys: [{ token: codexConfig.OPENAI_API_KEY, alias: '默认密钥' }],
+          selectedKeyIndex: 0
+        };
+      }
+    }
+
+    // 返回空配置
+    return {
+      apiKeys: [{ token: '', alias: '默认密钥' }],
+      selectedKeyIndex: 0
+    };
+  } catch (error) {
+    console.error('加载 ChatGPT 配置失败:', error);
+    return {
+      apiKeys: [{ token: '', alias: '默认密钥' }],
+      selectedKeyIndex: 0
+    };
+  }
+});
+
+// 保存 ChatGPT 配置
+ipcMain.handle('save-chatgpt-config', async (event, config) => {
+  try {
+    const { apiKey, allKeys } = config;
+
+    // 保存到 .codex/auth.json
+    const codexConfigPath = getCodexConfigPath();
+    const codexDir = dirname(codexConfigPath);
+
+    // 确保目录存在
+    if (!existsSync(codexDir)) {
+      await mkdir(codexDir, { recursive: true });
+    }
+
+    // 读取现有配置（如果存在）
+    let codexConfig = {};
+    if (existsSync(codexConfigPath)) {
+      try {
+        const data = await readFile(codexConfigPath, 'utf-8');
+        codexConfig = JSON.parse(data);
+      } catch (e) {
+        console.warn('读取现有 codex 配置失败，将创建新文件');
+      }
+    }
+
+    // 更新 OPENAI_API_KEY
+    codexConfig.OPENAI_API_KEY = apiKey;
+
+    // 写入 .codex/auth.json
+    await writeFile(codexConfigPath, JSON.stringify(codexConfig, null, 2), 'utf-8');
+
+    // 保存完整配置到本地
+    const localConfigPath = getLocalChatGPTConfigPath();
+    await writeFile(localConfigPath, JSON.stringify(allKeys, null, 2), 'utf-8');
+
+    console.log('ChatGPT 配置已保存:', codexConfigPath);
+    return { success: true };
+  } catch (error) {
+    console.error('保存 ChatGPT 配置失败:', error);
+    throw error;
   }
 });

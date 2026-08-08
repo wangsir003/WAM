@@ -2,20 +2,20 @@
   <div class="log-console-wrapper">
     <div class="log-header">
       <a-tabs v-model:activeKey="activeTab" size="small" class="log-tabs">
-        <a-tab-pane key="classTree" tab="类树">
-          <template #tab>
-            <span>
-              <ApartmentOutlined />
-              类树
-            </span>
-          </template>
-        </a-tab-pane>
         <a-tab-pane key="logs" tab="运行日志">
           <template #tab>
             <span>
               <CodeOutlined />
               运行日志
               <a-badge v-if="logs.length > 0" :count="logs.length" :overflow-count="999" style="margin-left: 8px;" />
+            </span>
+          </template>
+        </a-tab-pane>
+        <a-tab-pane key="classTree" tab="类树">
+          <template #tab>
+            <span>
+              <ApartmentOutlined />
+              类树
             </span>
           </template>
         </a-tab-pane>
@@ -49,14 +49,8 @@
       </a-space>
     </div>
 
-    <!-- 类树结构视图 -->
-    <ClassTreeView v-if="activeTab === 'classTree'" />
-
-    <!-- Git 变更视图 -->
-    <GitChanges v-else-if="activeTab === 'git'" />
-
-    <!-- 实时日志视图 -->
-    <div v-else-if="activeTab === 'logs'" ref="consoleRef" class="log-console" @scroll="handleScroll">
+    <!-- 运行日志视图 -->
+    <div v-if="activeTab === 'logs'" ref="consoleRef" class="log-console" @scroll="handleScroll">
       <div v-if="logs.length === 0" class="empty-logs">
         <CodeOutlined style="font-size: 48px; opacity: 0.3;" />
         <p>等待日志输出...</p>
@@ -72,11 +66,17 @@
         </div>
       </div>
     </div>
+
+    <!-- 类树结构视图 -->
+    <ClassTreeView v-else-if="activeTab === 'classTree'" />
+
+    <!-- Git 变更视图 -->
+    <GitPanel v-else-if="activeTab === 'git'" />
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, nextTick, h, watch } from 'vue';
+import { ref, computed, onMounted, onUnmounted, nextTick, h, watch } from 'vue';
 import {
   ClearOutlined,
   CodeOutlined,
@@ -86,21 +86,23 @@ import {
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
 import ClassTreeView from './ClassTreeView.vue';
-import GitChanges from './GitChanges.vue';
+import GitPanel from './GitPanel.vue';
 
 const projectStore = useProjectStore();
 const consoleRef = ref(null);
 const logs = ref([]);
 const autoscroll = ref(true);
 const userScrolling = ref(false);
-const activeTab = ref('classTree'); // 默认选中类树
 
-// 监听 isRunning 状态，默认显示类树结构
+// 使用 store 中的 activeTab
+const activeTab = computed({
+  get: () => projectStore.activeLogTab,
+  set: (value) => projectStore.setActiveLogTab(value)
+});
+
+// 监听 isRunning 状态
 watch(() => projectStore.isRunning, (isRunning) => {
-  if (isRunning && logs.value.length === 0) {
-    // 刚开始运行且没有日志时，显示类树结构
-    activeTab.value = 'classTree';
-  }
+  // 当运行状态改变时，activeTab 由外部控制（通过 switchToRunLog）
 }, { immediate: true });
 
 // 监听日志输出，如果有新日志且当前不在日志tab，不自动切换

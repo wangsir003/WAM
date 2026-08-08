@@ -15,13 +15,14 @@
         <div class="sider-header">
           <div v-if="!collapsed" class="header-left">
             <!-- Claude Logo -->
-            <div class="claude-logo" @click="showClaudeSettings = !showClaudeSettings">
+            <div class="claude-logo" @click="toggleClaudeSettings">
               <img src="@/assets/claude-icon.png" alt="Claude AI" class="logo-image" />
             </div>
 
-            <h1 class="app-title">
-              <AndroidOutlined /> WAM
-            </h1>
+            <!-- ChatGPT Logo -->
+            <div class="chatgpt-logo" @click="toggleChatGPTSettings">
+              <img src="@/assets/codex-icon.png" alt="ChatGPT" class="logo-image" />
+            </div>
           </div>
 
           <div v-if="!collapsed" class="header-right">
@@ -82,6 +83,13 @@
             </div>
           </div>
 
+          <!-- ChatGPT 设置页面 -->
+          <div v-else-if="showChatGPTSettings" class="content-wrapper">
+            <div class="function-area full-width">
+              <ChatGPTSettings @backToProjects="showChatGPTSettings = false" />
+            </div>
+          </div>
+
           <!-- 功能区始终显示 -->
           <div v-else class="content-wrapper">
             <div :class="['function-area', { 'full-width': !projectStore.isRunning }]">
@@ -122,12 +130,14 @@ import DeviceManager from '@/components/DeviceManager.vue';
 import DevToolbox from '@/components/DevToolbox.vue';
 import LogConsole from '@/components/LogConsole.vue';
 import ClaudeSettings from '@/components/ClaudeSettings.vue';
+import ChatGPTSettings from '@/components/ChatGPTSettings.vue';
 
 const projectStore = useProjectStore();
 const collapsed = ref(false);
 const refreshingDevices = ref(false);
 const isDark = ref(true);
 const showClaudeSettings = ref(false);
+const showChatGPTSettings = ref(false);
 
 // 主题配置
 const themeConfig = computed(() => ({
@@ -141,6 +151,22 @@ const themeConfig = computed(() => ({
 // 切换主题
 function toggleTheme() {
   isDark.value = !isDark.value;
+}
+
+// 切换 Claude 设置
+function toggleClaudeSettings() {
+  showClaudeSettings.value = !showClaudeSettings.value;
+  if (showClaudeSettings.value) {
+    showChatGPTSettings.value = false;
+  }
+}
+
+// 切换 ChatGPT 设置
+function toggleChatGPTSettings() {
+  showChatGPTSettings.value = !showChatGPTSettings.value;
+  if (showChatGPTSettings.value) {
+    showClaudeSettings.value = false;
+  }
 }
 
 // 添加项目
@@ -274,6 +300,31 @@ refreshDevices();
 .claude-logo:hover {
   background: rgba(255, 255, 255, 0.2);
   transform: scale(1.05);
+}
+
+.chatgpt-logo {
+  width: 40px;
+  height: 40px;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.1);
+  padding: 8px;
+}
+
+.chatgpt-logo:hover {
+  background: rgba(255, 255, 255, 0.2);
+  transform: scale(1.05);
+}
+
+.chatgpt-logo .logo-image {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
 .logo-image {
