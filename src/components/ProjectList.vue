@@ -22,7 +22,7 @@
     <div class="project-list">
     <draggable
       v-if="projectStore.filteredProjects.length > 0"
-      v-model="projectStore.filteredProjects"
+      v-model="localFilteredProjects"
       item-key="id"
       :animation="200"
       handle=".drag-handle"
@@ -134,7 +134,7 @@
 </template>
 
 <script setup>
-import { ref, computed, h } from 'vue';
+import { ref, computed, h, watch } from 'vue';
 import { message, Modal, Empty } from 'ant-design-vue';
 import {
   FolderOutlined,
@@ -159,6 +159,20 @@ defineProps({
 });
 
 const projectStore = useProjectStore();
+
+// 本地项目列表，用于拖动
+const localFilteredProjects = ref([]);
+
+// 监听 filteredProjects 变化，同步到本地
+const updateLocalProjects = () => {
+  localFilteredProjects.value = [...projectStore.filteredProjects];
+};
+
+// 初始化
+updateLocalProjects();
+
+// 监听 store 变化
+watch(() => projectStore.filteredProjects, updateLocalProjects, { deep: true });
 
 // Tab 相关
 const activeTypeTab = ref('android');  // 默认选中 Android
@@ -326,8 +340,8 @@ function getShortName(name) {
 
 // 拖拽结束处理
 function onDragEnd() {
-  // 保存新的排序
-  projectStore.saveProjectOrder();
+  // 保存新的排序，传入当前排序后的项目列表
+  projectStore.saveProjectOrder(localFilteredProjects.value);
   message.success('项目顺序已更新');
 }
 </script>

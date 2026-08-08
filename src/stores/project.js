@@ -44,6 +44,12 @@ export const useProjectStore = defineStore('project', () => {
 
   // 操作方法
   async function addProject(projectInfo) {
+    // 检查项目路径是否已存在
+    const existingProject = projects.value.find(p => p.path === projectInfo.path);
+    if (existingProject) {
+      throw new Error(`项目已存在: ${existingProject.customName || existingProject.name}`);
+    }
+
     const project = {
       id: Date.now().toString(),
       ...projectInfo,
@@ -171,8 +177,34 @@ export const useProjectStore = defineStore('project', () => {
     saveToStorage();
   }
 
-  // 保存项目排序
-  function saveProjectOrder() {
+  // 保存项目排序（按类型更新对应项目的顺序）
+  function saveProjectOrder(orderedProjects) {
+    // orderedProjects 是当前类型筛选后拖动排序的结果
+    // 需要更新原始 projects 数组中对应项目的位置
+    if (!orderedProjects || orderedProjects.length === 0) {
+      return;
+    }
+
+    // 创建 ID 到新顺序索引的映射
+    const orderMap = new Map();
+    orderedProjects.forEach((project, index) => {
+      orderMap.set(project.id, index);
+    });
+
+    // 对当前类型的项目进行排序
+    projects.value.sort((a, b) => {
+      // 如果都是当前类型，按新顺序排序
+      const orderA = orderMap.get(a.id);
+      const orderB = orderMap.get(b.id);
+
+      if (orderA !== undefined && orderB !== undefined) {
+        return orderA - orderB;
+      }
+
+      // 其他情况保持原顺序（不改变相对位置）
+      return 0;
+    });
+
     saveToStorage();
   }
 

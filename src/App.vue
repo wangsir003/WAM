@@ -177,23 +177,26 @@ async function handleAddProject({ key }) {
   }
 
   if (key === 'folder') {
+    let loadingMsg = null;
     try {
       const folderPath = await window.electronAPI.selectProjectFolder();
       if (!folderPath) return;
 
-      const loadingMsg = message.loading('正在解析项目信息...', 0);
+      loadingMsg = message.loading('正在解析项目信息...', 0);
 
       const projectInfo = await window.electronAPI.parseProjectInfo(folderPath);
 
       loadingMsg();
+      loadingMsg = null;
 
       if (!projectInfo.packageName) {
         message.warning('未能自动提取包名，请稍后手动设置');
       }
 
-      projectStore.addProject(projectInfo);
+      await projectStore.addProject(projectInfo);
       message.success('项目添加成功！');
     } catch (error) {
+      if (loadingMsg) loadingMsg();
       message.error('添加项目失败: ' + error.message);
     }
   } else if (key === 'apk') {
@@ -211,7 +214,7 @@ async function handleAddProject({ key }) {
         isApkOnly: true
       };
 
-      projectStore.addProject(projectInfo);
+      await projectStore.addProject(projectInfo);
       message.success('APK 添加成功！');
     } catch (error) {
       message.error('添加 APK 失败: ' + error.message);
