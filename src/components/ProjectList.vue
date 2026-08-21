@@ -19,7 +19,7 @@
       </a-tabs>
     </div>
 
-    <div class="project-list">
+    <div class="project-list" :class="{ 'collapsed-mode': collapsed }">
     <draggable
       v-if="projectStore.filteredProjects.length > 0"
       v-model="localFilteredProjects"
@@ -75,9 +75,6 @@
               <div class="project-folder-name">
                 {{ item.appName || item.name }}
               </div>
-              <span class="drag-handle-small" title="拖动排序">
-                <DragOutlined />
-              </span>
             </div>
           </a-tooltip>
         </div>
@@ -246,8 +243,29 @@ function selectProject(projectId) {
 
 function showContextMenu(e, project) {
   e.preventDefault();
-  contextMenuX.value = e.clientX;
-  contextMenuY.value = e.clientY;
+
+  // 获取视口尺寸
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const menuWidth = 200; // 预估菜单宽度
+  const menuHeight = 180; // 预估菜单高度
+
+  // 计算菜单位置，确保不超出视口
+  let x = e.clientX;
+  let y = e.clientY;
+
+  // 如果菜单会超出右边界，向左调整
+  if (x + menuWidth > viewportWidth) {
+    x = viewportWidth - menuWidth - 10;
+  }
+
+  // 如果菜单会超出底部边界，向上调整
+  if (y + menuHeight > viewportHeight) {
+    y = viewportHeight - menuHeight - 10;
+  }
+
+  contextMenuX.value = x;
+  contextMenuY.value = y;
   selectedContextProject.value = project;
   contextMenuVisible.value = true;
 }
@@ -350,7 +368,12 @@ function onDragEnd() {
 .project-list-container {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  /* The sidebar also contains its header and add-project button. Let the list
+     consume only the remaining height so its scroll area is never clipped. */
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  overflow: hidden;
 }
 
 .project-type-tabs {
@@ -383,8 +406,9 @@ function onDragEnd() {
 
 .project-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding-top: 4px;
+  padding: 4px 0 16px;
 }
 
 .draggable-list {
@@ -432,25 +456,6 @@ function onDragEnd() {
 }
 
 .drag-handle:active {
-  cursor: grabbing;
-}
-
-.drag-handle-small {
-  cursor: grab;
-  color: rgba(255, 255, 255, 0.3);
-  font-size: 12px;
-  position: absolute;
-  bottom: 4px;
-  right: 4px;
-  z-index: 1;
-  padding: 2px;
-}
-
-.drag-handle-small:hover {
-  color: rgba(255, 255, 255, 0.6);
-}
-
-.drag-handle-small:active {
   cursor: grabbing;
 }
 
