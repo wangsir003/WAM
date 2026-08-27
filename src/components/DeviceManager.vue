@@ -31,6 +31,36 @@
     </template>
 
     <div v-if="projectStore.devices.length === 0" class="no-devices">
+      <!-- ADB 无线连接区域 -->
+      <div class="wifi-connect-section" style="margin-bottom: 24px;">
+        <h4 style="margin-bottom: 12px; color: rgba(255, 255, 255, 0.85);">
+          <WifiOutlined /> ADB 无线连接
+        </h4>
+        <a-space>
+          <a-input
+            v-model:value="wifiIp"
+            placeholder="192.168.1.100:5555"
+            style="width: 200px"
+            :disabled="connecting"
+          >
+            <template #prefix>
+              <WifiOutlined />
+            </template>
+          </a-input>
+          <a-button
+            type="primary"
+            :loading="connecting"
+            @click="connectWifi"
+            :icon="h(WifiOutlined)"
+          >
+            连接
+          </a-button>
+          <a-typography-text type="secondary" style="font-size: 12px;">
+            提示: 先执行 adb tcpip 5555
+          </a-typography-text>
+        </a-space>
+      </div>
+
       <a-empty
         description="未检测到设备"
         :image="Empty.PRESENTED_IMAGE_SIMPLE"
@@ -42,6 +72,7 @@
               <li>Android 设备已通过 USB 连接</li>
               <li>设备已开启 USB 调试</li>
               <li>ADB 驱动已正确安装</li>
+              <li>或使用上方的 WiFi 连接功能</li>
             </ul>
           </div>
         </template>
