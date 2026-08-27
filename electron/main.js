@@ -1346,7 +1346,6 @@ ipcMain.handle('adb-connect-wifi', async (event, ipAddress) => {
 ipcMain.handle('scan-adb-devices', async (event, port = 5555) => {
   try {
     const os = await import('os');
-    const net = await import('net');
 
     // 获取本机IP地址
     const interfaces = os.networkInterfaces();
@@ -1377,65 +1376,99 @@ ipcMain.handle('scan-adb-devices', async (event, port = 5555) => {
       data: `\n正在扫描局域网 ${subnet}.0/24 的 ${port} 端口...\n`
     });
 
+    // 先获取已连接的ADB设备
+    let existingDevices = [];
+    try {
+      const adbOutput = await executeCommand('adb', ['devices']);
+      const lines = adbOutput.split('\n');
+      for (const line of lines) {
+        const match = line.match(/^(\d+\.\d+\.\d+\.\d+:\d+)\s+device/);
+        if (match) {
+          existingDevices.push(match[1]);
+        }
+      }
+    } catch (error) {
+      console.log('获取已连接设备失败:', error);
+    }
+
     // 扫描整个子网（1-254）
     const devices = [];
     const scanPromises = [];
-    const timeout = 200; // 每个IP的超时时间（毫秒）
+    const batchSize = 50; // 每批扫描50个IP
+    const timeout = 2000; // 增加超时时间到2秒
 
-    for (let i = 1; i <= 254; i++) {
-      const ip = `${subnet}.${i}`;
+    // 分批扫描以提高成功率
+    for (let batch = 0; batch < 254; batch += batchSize) {
+      const batchPromises = [];
 
-      // 跳过本机IP
-      if (ip === localIP) continue;
+      for (let i = batch + 1; i <= Math.min(batch + batchSize, 254); i++) {
+        const ip = `${subnet}.${i}`;
+        const address = `${ip}:${port}`;
 
-      const scanPromise = new Promise((resolve) => {
-        const socket = new net.Socket();
-        let isResolved = false;
+        // 跳过本机IP
+        if (ip === localIP) continue;
 
-        const cleanup = () => {
-          if (!isResolved) {
-            isResolved = true;
-            socket.destroy();
+        const scanPromise = (async () => {
+          try {
+            // 使用adb connect测试，但立即断开
+            const result = await new Promise((resolve) => {
+              exec(`adb connect ${address}`, { timeout: timeout }, (error, stdout, stderr) => {
+                // 不管成功失败都resolve，避免中断扫描
+                const output = stdout + stderr;
+
+                // 检查是否连接成功
+                if (output.includes('connected') || output.includes('already connected')) {
+                  resolve({ success: true, address, output });
+                } else {
+                  resolve({ success: false, address, output });
+                }
+              });
+            });
+
+            if (result.success) {
+              // 检查是否是新发现的设备（不在已连接列表中）
+              if (!existingDevices.includes(address)) {
+                devices.push({ ip, port, address });
+
+                mainWindow.webContents.send('log-output', {
+                  type: 'success',
+                  data: `  ✓ 发现设备: ${address}\n`
+                });
+              }
+            }
+          } catch (error) {
+            // 忽略单个IP的错误，继续扫描
           }
-        };
+        })();
 
-        socket.setTimeout(timeout);
+        batchPromises.push(scanPromise);
+      }
 
-        socket.on('connect', () => {
-          cleanup();
-          devices.push({ ip, port, address: `${ip}:${port}` });
-          resolve();
-        });
+      // 等待当前批次完成
+      await Promise.all(batchPromises);
 
-        socket.on('timeout', () => {
-          cleanup();
-          resolve();
-        });
-
-        socket.on('error', () => {
-          cleanup();
-          resolve();
-        });
-
-        try {
-          socket.connect(port, ip);
-        } catch (error) {
-          cleanup();
-          resolve();
-        }
+      // 显示进度
+      const progress = Math.min(batch + batchSize, 254);
+      mainWindow.webContents.send('log-output', {
+        type: 'stdout',
+        data: `  扫描进度: ${progress}/254\n`
       });
-
-      scanPromises.push(scanPromise);
     }
 
-    // 等待所有扫描完成
-    await Promise.all(scanPromises);
+    // 对所有新发现的设备断开连接，避免影响后续操作
+    for (const device of devices) {
+      try {
+        await executeCommand('adb', ['disconnect', device.address]);
+      } catch (error) {
+        // 忽略断开错误
+      }
+    }
 
     mainWindow.webContents.send('log-output', {
       type: devices.length > 0 ? 'success' : 'info',
       data: devices.length > 0
-        ? `✓ 扫描完成，发现 ${devices.length} 个设备: ${devices.map(d => d.address).join(', ')}\n`
-        : `ⓘ 扫描完成，未发现可用设备\n`
+        ? `✓ 扫描完成，发现 ${devices.length} 个新设备: ${devices.map(d => d.address).join(', ')}\n`
+        : `ⓘ 扫描完成，未发现新的可用设备\n`
     });
 
     return { success: true, devices };
