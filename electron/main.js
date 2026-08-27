@@ -1342,6 +1342,113 @@ ipcMain.handle('adb-connect-wifi', async (event, ipAddress) => {
   }
 });
 
+// 扫描局域网内的ADB设备（5555端口）
+ipcMain.handle('scan-adb-devices', async (event, port = 5555) => {
+  try {
+    const os = await import('os');
+    const net = await import('net');
+
+    // 获取本机IP地址
+    const interfaces = os.networkInterfaces();
+    let localIP = null;
+    let subnet = null;
+
+    // 查找活动的网络接口
+    for (const name of Object.keys(interfaces)) {
+      for (const iface of interfaces[name]) {
+        // 跳过内部和非IPv4地址
+        if (iface.family === 'IPv4' && !iface.internal) {
+          localIP = iface.address;
+          // 提取子网前缀（例如：192.168.1）
+          const parts = localIP.split('.');
+          subnet = `${parts[0]}.${parts[1]}.${parts[2]}`;
+          break;
+        }
+      }
+      if (subnet) break;
+    }
+
+    if (!subnet) {
+      return { success: false, error: '无法获取本机IP地址', devices: [] };
+    }
+
+    mainWindow.webContents.send('log-output', {
+      type: 'stdout',
+      data: `\n正在扫描局域网 ${subnet}.0/24 的 ${port} 端口...\n`
+    });
+
+    // 扫描整个子网（1-254）
+    const devices = [];
+    const scanPromises = [];
+    const timeout = 200; // 每个IP的超时时间（毫秒）
+
+    for (let i = 1; i <= 254; i++) {
+      const ip = `${subnet}.${i}`;
+
+      // 跳过本机IP
+      if (ip === localIP) continue;
+
+      const scanPromise = new Promise((resolve) => {
+        const socket = new net.Socket();
+        let isResolved = false;
+
+        const cleanup = () => {
+          if (!isResolved) {
+            isResolved = true;
+            socket.destroy();
+          }
+        };
+
+        socket.setTimeout(timeout);
+
+        socket.on('connect', () => {
+          cleanup();
+          devices.push({ ip, port, address: `${ip}:${port}` });
+          resolve();
+        });
+
+        socket.on('timeout', () => {
+          cleanup();
+          resolve();
+        });
+
+        socket.on('error', () => {
+          cleanup();
+          resolve();
+        });
+
+        try {
+          socket.connect(port, ip);
+        } catch (error) {
+          cleanup();
+          resolve();
+        }
+      });
+
+      scanPromises.push(scanPromise);
+    }
+
+    // 等待所有扫描完成
+    await Promise.all(scanPromises);
+
+    mainWindow.webContents.send('log-output', {
+      type: devices.length > 0 ? 'success' : 'info',
+      data: devices.length > 0
+        ? `✓ 扫描完成，发现 ${devices.length} 个设备: ${devices.map(d => d.address).join(', ')}\n`
+        : `ⓘ 扫描完成，未发现可用设备\n`
+    });
+
+    return { success: true, devices };
+  } catch (error) {
+    console.error('扫描设备失败:', error);
+    mainWindow.webContents.send('log-output', {
+      type: 'error',
+      data: `✗ 扫描失败: ${error.message}\n`
+    });
+    return { success: false, error: error.message, devices: [] };
+  }
+});
+
 // 11. 截屏并保存到桌面
 ipcMain.handle('device-screenshot', async (event, { deviceId, projectName }) => {
   try {

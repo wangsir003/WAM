@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // V2 新增功能
   adbConnectWifi: (ipAddress) => ipcRenderer.invoke('adb-connect-wifi', ipAddress),
+  scanAdbDevices: (port) => ipcRenderer.invoke('scan-adb-devices', port),
   deviceScreenshot: (deviceId, projectName) =>
     ipcRenderer.invoke('device-screenshot', { deviceId, projectName }),
   startLogcat: (deviceId, packageName) =>

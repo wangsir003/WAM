@@ -34,6 +34,33 @@
       <!-- 紧凑的WiFi连接区域 -->
       <div class="wifi-connect-compact">
         <WifiOutlined style="font-size: 14px; color: #1890ff;" />
+
+        <!-- 扫描按钮 -->
+        <a-button
+          type="primary"
+          size="small"
+          :loading="scanning"
+          @click="scanDevices"
+          :icon="h(ScanOutlined)"
+        >
+          扫描设备
+        </a-button>
+
+        <!-- 扫描结果列表 -->
+        <div v-if="scannedDevices.length > 0" class="scanned-devices">
+          <a-tag
+            v-for="device in scannedDevices"
+            :key="device.address"
+            color="blue"
+            class="device-tag"
+            @click="quickConnect(device.address)"
+          >
+            <ThunderboltOutlined /> {{ device.address }}
+          </a-tag>
+        </div>
+
+        <a-divider v-if="scannedDevices.length > 0" type="vertical" style="height: 24px; margin: 0 8px;" />
+
         <div class="ip-input-group">
           <a-input
             ref="ip1Ref"
@@ -98,7 +125,7 @@
         >
           连接
         </a-button>
-        <span class="wifi-tip">先执行 adb tcpip 5555</span>
+        <span class="wifi-tip">扫描或手动输入</span>
       </div>
 
       <a-empty
@@ -120,6 +147,33 @@
       <!-- 紧凑的ADB无线连接区域 -->
       <div class="wifi-connect-compact">
         <WifiOutlined style="font-size: 14px; color: #1890ff;" />
+
+        <!-- 扫描按钮 -->
+        <a-button
+          type="primary"
+          size="small"
+          :loading="scanning"
+          @click="scanDevices"
+          :icon="h(ScanOutlined)"
+        >
+          扫描设备
+        </a-button>
+
+        <!-- 扫描结果列表 -->
+        <div v-if="scannedDevices.length > 0" class="scanned-devices">
+          <a-tag
+            v-for="device in scannedDevices"
+            :key="device.address"
+            color="blue"
+            class="device-tag"
+            @click="quickConnect(device.address)"
+          >
+            <ThunderboltOutlined /> {{ device.address }}
+          </a-tag>
+        </div>
+
+        <a-divider v-if="scannedDevices.length > 0" type="vertical" style="height: 24px; margin: 0 8px;" />
+
         <div class="ip-input-group">
           <a-input
             ref="ip1Ref"
@@ -193,7 +247,7 @@
         >
           断开所有
         </a-button>
-        <span class="wifi-tip">先执行 adb tcpip 5555</span>
+        <span class="wifi-tip">扫描或手动输入</span>
       </div>
 
       <a-divider style="margin: 12px 0;" />
@@ -402,11 +456,13 @@ import {
   DesktopOutlined,
   WifiOutlined,
   ThunderboltFilled,
+  ThunderboltOutlined,
   ApartmentOutlined,
   CopyOutlined,
   FileTextOutlined,
   EditOutlined,
-  DisconnectOutlined
+  DisconnectOutlined,
+  ScanOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
 
@@ -429,6 +485,8 @@ const port = ref('5555');
 const connecting = ref(false);
 const disconnecting = ref(false);
 const disconnectingDevices = reactive({});
+const scanning = ref(false);
+const scannedDevices = ref([]);
 
 // IP输入框的ref
 const ip1Ref = ref(null);
@@ -535,6 +593,73 @@ function isWifiDevice(deviceId) {
 const hasWifiDevices = computed(() => {
   return projectStore.devices.some(device => isWifiDevice(device.id));
 });
+
+// 扫描局域网设备
+async function scanDevices() {
+  scanning.value = true;
+  scannedDevices.value = [];
+
+  try {
+    message.loading({ content: '正在扫描局域网设备...', key: 'scan', duration: 0 });
+
+    const result = await window.electronAPI.scanAdbDevices(parseInt(port.value) || 5555);
+
+    if (result.success) {
+      scannedDevices.value = result.devices;
+
+      if (result.devices.length > 0) {
+        message.success({
+          content: `发现 ${result.devices.length} 个设备，点击标签即可连接`,
+          key: 'scan',
+          duration: 3
+        });
+      } else {
+        message.warning({
+          content: '未发现可用设备，请确保设备已执行 adb tcpip 5555',
+          key: 'scan',
+          duration: 5
+        });
+      }
+    } else {
+      message.error({
+        content: '扫描失败: ' + result.error,
+        key: 'scan',
+        duration: 3
+      });
+    }
+  } catch (error) {
+    message.error({
+      content: '扫描失败: ' + error.message,
+      key: 'scan',
+      duration: 3
+    });
+  } finally {
+    scanning.value = false;
+  }
+}
+
+// 快速连接（点击扫描结果）
+async function quickConnect(address) {
+  connecting.value = true;
+
+  try {
+    const result = await window.electronAPI.adbConnectWifi(address);
+
+    if (result.success) {
+      message.success(`已连接到 ${address}`);
+      // 清空扫描结果
+      scannedDevices.value = [];
+      // 刷新设备列表
+      await refreshDevices();
+    } else {
+      message.error('连接失败: ' + (result.error || result.output));
+    }
+  } catch (error) {
+    message.error('操作失败: ' + error.message);
+  } finally {
+    connecting.value = false;
+  }
+}
 
 // 处理IP输入（自动跳转到下一个输入框）
 function handleIpInput(event, position) {
@@ -1104,6 +1229,32 @@ async function handleWifiScrcpy(deviceId) {
   user-select: none;
   margin: 0 2px;
   line-height: 1;
+}
+
+.scanned-devices {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.device-tag {
+  cursor: pointer;
+  transition: all 0.2s;
+  font-family: 'Consolas', 'Monaco', monospace;
+  font-size: 12px;
+  padding: 2px 8px;
+  user-select: none;
+}
+
+.device-tag:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 2px 8px rgba(24, 144, 255, 0.4);
+  border-color: #40a9ff;
+}
+
+.device-tag:active {
+  transform: translateY(0);
 }
 
 .wifi-tip {
