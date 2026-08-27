@@ -31,34 +31,25 @@
     </template>
 
     <div v-if="projectStore.devices.length === 0" class="no-devices">
-      <!-- ADB 无线连接区域 -->
-      <div class="wifi-connect-section" style="margin-bottom: 24px;">
-        <h4 style="margin-bottom: 12px; color: rgba(255, 255, 255, 0.85);">
-          <WifiOutlined /> ADB 无线连接
-        </h4>
-        <a-space>
-          <a-input
-            v-model:value="wifiIp"
-            placeholder="192.168.1.100:5555"
-            style="width: 200px"
-            :disabled="connecting"
-          >
-            <template #prefix>
-              <WifiOutlined />
-            </template>
-          </a-input>
-          <a-button
-            type="primary"
-            :loading="connecting"
-            @click="connectWifi"
-            :icon="h(WifiOutlined)"
-          >
-            连接
-          </a-button>
-          <a-typography-text type="secondary" style="font-size: 12px;">
-            提示: 先执行 adb tcpip 5555
-          </a-typography-text>
-        </a-space>
+      <!-- 紧凑的WiFi连接区域 -->
+      <div class="wifi-connect-compact">
+        <WifiOutlined style="font-size: 14px; color: #1890ff;" />
+        <a-input
+          v-model:value="wifiIp"
+          placeholder="192.168.1.100:5555"
+          size="small"
+          style="width: 180px"
+          :disabled="connecting"
+        />
+        <a-button
+          type="primary"
+          size="small"
+          :loading="connecting"
+          @click="connectWifi"
+        >
+          连接
+        </a-button>
+        <span class="wifi-tip">先执行 adb tcpip 5555</span>
       </div>
 
       <a-empty
@@ -66,57 +57,45 @@
         :image="Empty.PRESENTED_IMAGE_SIMPLE"
       >
         <template #description>
-          <div>
-            <p>请确保：</p>
-            <ul style="text-align: left; display: inline-block;">
-              <li>Android 设备已通过 USB 连接</li>
-              <li>设备已开启 USB 调试</li>
-              <li>ADB 驱动已正确安装</li>
-              <li>或使用上方的 WiFi 连接功能</li>
-            </ul>
-          </div>
+          <span style="color: rgba(255, 255, 255, 0.45); font-size: 13px;">
+            USB连接设备或使用上方WiFi连接
+          </span>
         </template>
-        <a-button type="primary" @click="refreshDevices">
+        <a-button size="small" @click="refreshDevices">
           <ReloadOutlined /> 重新检测
         </a-button>
       </a-empty>
     </div>
 
     <div v-else>
-      <!-- ADB 无线连接区域 -->
-      <div class="wifi-connect-section">
-        <a-space>
-          <a-input
-            v-model:value="wifiIp"
-            placeholder="192.168.1.100:5555"
-            style="width: 200px"
-            :disabled="connecting"
-          >
-            <template #prefix>
-              <WifiOutlined />
-            </template>
-          </a-input>
-          <a-button
-            type="primary"
-            :loading="connecting"
-            @click="connectWifi"
-            :icon="h(WifiOutlined)"
-          >
-            连接
-          </a-button>
-          <a-button
-            v-if="hasWifiDevices"
-            danger
-            :loading="disconnecting"
-            @click="disconnectAllWifi"
-            :icon="h(DisconnectOutlined)"
-          >
-            断开所有
-          </a-button>
-          <a-typography-text type="secondary" style="font-size: 12px;">
-            提示: 先执行 adb tcpip 5555
-          </a-typography-text>
-        </a-space>
+      <!-- 紧凑的ADB无线连接区域 -->
+      <div class="wifi-connect-compact">
+        <WifiOutlined style="font-size: 14px; color: #1890ff;" />
+        <a-input
+          v-model:value="wifiIp"
+          placeholder="192.168.1.100:5555"
+          size="small"
+          style="width: 180px"
+          :disabled="connecting"
+        />
+        <a-button
+          type="primary"
+          size="small"
+          :loading="connecting"
+          @click="connectWifi"
+        >
+          连接
+        </a-button>
+        <a-button
+          v-if="hasWifiDevices"
+          danger
+          size="small"
+          :loading="disconnecting"
+          @click="disconnectAllWifi"
+        >
+          断开所有
+        </a-button>
+        <span class="wifi-tip">先执行 adb tcpip 5555</span>
       </div>
 
       <a-divider style="margin: 12px 0;" />
@@ -865,7 +844,30 @@ async function handleWifiScrcpy(deviceId) {
 }
 
 .no-devices {
-  padding: 40px 20px;
+  padding: 20px;
+}
+
+.wifi-connect-compact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: rgba(24, 144, 255, 0.06);
+  border-radius: 6px;
+  border: 1px solid rgba(24, 144, 255, 0.15);
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.wifi-tip {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.45);
+  margin-left: auto;
+}
+
+:global(.ant-theme-dark) .wifi-connect-compact {
+  background: rgba(24, 144, 255, 0.05);
+  border-color: rgba(24, 144, 255, 0.12);
 }
 
 .device-list {
@@ -1030,18 +1032,6 @@ async function handleWifiScrcpy(deviceId) {
 
 .disconnect-btn:hover {
   opacity: 1;
-}
-
-.wifi-connect-section {
-  padding: 12px;
-  background: rgba(24, 144, 255, 0.08);
-  border-radius: 6px;
-  border: 1px solid rgba(24, 144, 255, 0.2);
-}
-
-:global(.ant-theme-dark) .wifi-connect-section {
-  background: rgba(24, 144, 255, 0.05);
-  border-color: rgba(24, 144, 255, 0.15);
 }
 
 .device-actions {
