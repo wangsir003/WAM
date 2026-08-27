@@ -34,13 +34,62 @@
       <!-- 紧凑的WiFi连接区域 -->
       <div class="wifi-connect-compact">
         <WifiOutlined style="font-size: 14px; color: #1890ff;" />
-        <a-input
-          v-model:value="wifiIp"
-          placeholder="192.168.1.100:5555"
-          size="small"
-          style="width: 180px"
-          :disabled="connecting"
-        />
+        <div class="ip-input-group">
+          <a-input
+            ref="ip1Ref"
+            v-model:value="ip1"
+            placeholder="192"
+            size="small"
+            :maxlength="3"
+            :disabled="connecting"
+            @input="handleIpInput($event, 1)"
+            @keydown="handleIpKeydown($event, 1)"
+          />
+          <span class="ip-dot">.</span>
+          <a-input
+            ref="ip2Ref"
+            v-model:value="ip2"
+            placeholder="168"
+            size="small"
+            :maxlength="3"
+            :disabled="connecting"
+            @input="handleIpInput($event, 2)"
+            @keydown="handleIpKeydown($event, 2)"
+          />
+          <span class="ip-dot">.</span>
+          <a-input
+            ref="ip3Ref"
+            v-model:value="ip3"
+            placeholder="1"
+            size="small"
+            :maxlength="3"
+            :disabled="connecting"
+            @input="handleIpInput($event, 3)"
+            @keydown="handleIpKeydown($event, 3)"
+          />
+          <span class="ip-dot">.</span>
+          <a-input
+            ref="ip4Ref"
+            v-model:value="ip4"
+            placeholder="100"
+            size="small"
+            :maxlength="3"
+            :disabled="connecting"
+            @input="handleIpInput($event, 4)"
+            @keydown="handleIpKeydown($event, 4)"
+          />
+          <span class="ip-colon">:</span>
+          <a-input
+            ref="portRef"
+            v-model:value="port"
+            placeholder="5555"
+            size="small"
+            :maxlength="5"
+            style="width: 50px"
+            :disabled="connecting"
+            @keydown.enter="connectWifi"
+          />
+        </div>
         <a-button
           type="primary"
           size="small"
@@ -71,13 +120,62 @@
       <!-- 紧凑的ADB无线连接区域 -->
       <div class="wifi-connect-compact">
         <WifiOutlined style="font-size: 14px; color: #1890ff;" />
-        <a-input
-          v-model:value="wifiIp"
-          placeholder="192.168.1.100:5555"
-          size="small"
-          style="width: 180px"
-          :disabled="connecting"
-        />
+        <div class="ip-input-group">
+          <a-input
+            ref="ip1Ref"
+            v-model:value="ip1"
+            placeholder="192"
+            size="small"
+            :maxlength="3"
+            :disabled="connecting"
+            @input="handleIpInput($event, 1)"
+            @keydown="handleIpKeydown($event, 1)"
+          />
+          <span class="ip-dot">.</span>
+          <a-input
+            ref="ip2Ref"
+            v-model:value="ip2"
+            placeholder="168"
+            size="small"
+            :maxlength="3"
+            :disabled="connecting"
+            @input="handleIpInput($event, 2)"
+            @keydown="handleIpKeydown($event, 2)"
+          />
+          <span class="ip-dot">.</span>
+          <a-input
+            ref="ip3Ref"
+            v-model:value="ip3"
+            placeholder="1"
+            size="small"
+            :maxlength="3"
+            :disabled="connecting"
+            @input="handleIpInput($event, 3)"
+            @keydown="handleIpKeydown($event, 3)"
+          />
+          <span class="ip-dot">.</span>
+          <a-input
+            ref="ip4Ref"
+            v-model:value="ip4"
+            placeholder="100"
+            size="small"
+            :maxlength="3"
+            :disabled="connecting"
+            @input="handleIpInput($event, 4)"
+            @keydown="handleIpKeydown($event, 4)"
+          />
+          <span class="ip-colon">:</span>
+          <a-input
+            ref="portRef"
+            v-model:value="port"
+            placeholder="5555"
+            size="small"
+            :maxlength="5"
+            style="width: 50px"
+            :disabled="connecting"
+            @keydown.enter="connectWifi"
+          />
+        </div>
         <a-button
           type="primary"
           size="small"
@@ -323,10 +421,21 @@ const pageStructureRefreshing = ref(false);
 const screenMirrorType = ref('scrcpy'); // 默认使用 Scrcpy
 
 // WiFi 连接相关
-const wifiIp = ref('');
+const ip1 = ref('');
+const ip2 = ref('');
+const ip3 = ref('');
+const ip4 = ref('');
+const port = ref('5555');
 const connecting = ref(false);
 const disconnecting = ref(false);
 const disconnectingDevices = reactive({});
+
+// IP输入框的ref
+const ip1Ref = ref(null);
+const ip2Ref = ref(null);
+const ip3Ref = ref(null);
+const ip4Ref = ref(null);
+const portRef = ref(null);
 
 // 自定义设备名称相关
 const editNameModalVisible = ref(false);
@@ -427,20 +536,109 @@ const hasWifiDevices = computed(() => {
   return projectStore.devices.some(device => isWifiDevice(device.id));
 });
 
+// 处理IP输入（自动跳转到下一个输入框）
+function handleIpInput(event, position) {
+  const value = event.target.value;
+
+  // 只允许输入数字
+  const numValue = value.replace(/\D/g, '');
+
+  // 更新对应的ref值
+  switch(position) {
+    case 1: ip1.value = numValue; break;
+    case 2: ip2.value = numValue; break;
+    case 3: ip3.value = numValue; break;
+    case 4: ip4.value = numValue; break;
+  }
+
+  // 如果输入了3位数字或者输入的值>=100，自动跳转到下一个输入框
+  if (numValue.length === 3 || parseInt(numValue) >= 100) {
+    focusNextInput(position);
+  }
+}
+
+// 处理IP输入框的键盘事件
+function handleIpKeydown(event, position) {
+  const input = event.target;
+  const value = input.value;
+
+  // 按下点号，跳到下一个输入框
+  if (event.key === '.') {
+    event.preventDefault();
+    focusNextInput(position);
+  }
+
+  // 在空输入框按退格，跳到上一个输入框
+  if (event.key === 'Backspace' && value === '' && position > 1) {
+    event.preventDefault();
+    focusPrevInput(position);
+  }
+
+  // 按下冒号，跳到端口输入框
+  if (event.key === ':') {
+    event.preventDefault();
+    portRef.value?.focus();
+  }
+}
+
+// 聚焦到下一个输入框
+function focusNextInput(position) {
+  switch(position) {
+    case 1: ip2Ref.value?.focus(); break;
+    case 2: ip3Ref.value?.focus(); break;
+    case 3: ip4Ref.value?.focus(); break;
+    case 4: portRef.value?.focus(); break;
+  }
+}
+
+// 聚焦到上一个输入框
+function focusPrevInput(position) {
+  switch(position) {
+    case 2: ip1Ref.value?.focus(); break;
+    case 3: ip2Ref.value?.focus(); break;
+    case 4: ip3Ref.value?.focus(); break;
+  }
+}
+
 // WiFi 连接
 async function connectWifi() {
-  if (!wifiIp.value.trim()) {
-    message.warning('请输入 IP 地址和端口');
+  // 验证IP输入
+  if (!ip1.value || !ip2.value || !ip3.value || !ip4.value) {
+    message.warning('请输入完整的IP地址');
     return;
   }
 
+  // 验证每段IP是否在有效范围内
+  const segments = [ip1.value, ip2.value, ip3.value, ip4.value];
+  for (let i = 0; i < segments.length; i++) {
+    const num = parseInt(segments[i]);
+    if (isNaN(num) || num < 0 || num > 255) {
+      message.warning(`IP地址第${i + 1}段无效，范围应为0-255`);
+      return;
+    }
+  }
+
+  // 验证端口
+  const portNum = parseInt(port.value);
+  if (isNaN(portNum) || portNum < 1 || portNum > 65535) {
+    message.warning('端口号无效，范围应为1-65535');
+    return;
+  }
+
+  const wifiAddress = `${ip1.value}.${ip2.value}.${ip3.value}.${ip4.value}:${port.value}`;
+
   connecting.value = true;
   try {
-    const result = await window.electronAPI.adbConnectWifi(wifiIp.value);
+    const result = await window.electronAPI.adbConnectWifi(wifiAddress);
 
     if (result.success) {
       message.success('WiFi 连接成功！');
-      wifiIp.value = ''; // 清空输入框
+      // 清空输入框
+      ip1.value = '';
+      ip2.value = '';
+      ip3.value = '';
+      ip4.value = '';
+      port.value = '5555';
       // 刷新设备列表
       await refreshDevices();
     } else {
@@ -857,6 +1055,55 @@ async function handleWifiScrcpy(deviceId) {
   border: 1px solid rgba(24, 144, 255, 0.15);
   margin-bottom: 16px;
   flex-wrap: wrap;
+}
+
+.ip-input-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(0, 0, 0, 0.2);
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.ip-input-group .ant-input {
+  width: 38px;
+  text-align: center;
+  padding: 2px 4px;
+  font-family: 'Consolas', 'Monaco', monospace;
+  font-size: 13px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  transition: all 0.2s;
+}
+
+.ip-input-group .ant-input:focus {
+  background: rgba(24, 144, 255, 0.1);
+  border-color: #1890ff;
+  box-shadow: 0 0 0 2px rgba(24, 144, 255, 0.1);
+}
+
+.ip-input-group .ant-input::placeholder {
+  color: rgba(255, 255, 255, 0.25);
+  font-size: 12px;
+}
+
+.ip-dot {
+  color: rgba(255, 255, 255, 0.45);
+  font-weight: bold;
+  font-size: 16px;
+  user-select: none;
+  line-height: 1;
+}
+
+.ip-colon {
+  color: rgba(255, 255, 255, 0.45);
+  font-weight: bold;
+  font-size: 16px;
+  user-select: none;
+  margin: 0 2px;
+  line-height: 1;
 }
 
 .wifi-tip {
