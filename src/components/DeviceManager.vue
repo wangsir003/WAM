@@ -52,6 +52,44 @@
     </div>
 
     <div v-else>
+      <!-- ADB 无线连接区域 -->
+      <div class="wifi-connect-section">
+        <a-space>
+          <a-input
+            v-model:value="wifiIp"
+            placeholder="192.168.1.100:5555"
+            style="width: 200px"
+            :disabled="connecting"
+          >
+            <template #prefix>
+              <WifiOutlined />
+            </template>
+          </a-input>
+          <a-button
+            type="primary"
+            :loading="connecting"
+            @click="connectWifi"
+            :icon="h(WifiOutlined)"
+          >
+            连接
+          </a-button>
+          <a-button
+            v-if="hasWifiDevices"
+            danger
+            :loading="disconnecting"
+            @click="disconnectAllWifi"
+            :icon="h(DisconnectOutlined)"
+          >
+            断开所有
+          </a-button>
+          <a-typography-text type="secondary" style="font-size: 12px;">
+            提示: 先执行 adb tcpip 5555
+          </a-typography-text>
+        </a-space>
+      </div>
+
+      <a-divider style="margin: 12px 0;" />
+
       <a-checkbox-group
         v-model:value="projectStore.selectedDevices"
         class="device-list"
@@ -117,7 +155,20 @@
                       {{ device.battery }}%
                     </a-tag>
                   </div>
-                  <div class="device-id">{{ device.id }}</div>
+                  <div class="device-id-row">
+                    <span class="device-id">{{ device.id }}</span>
+                    <a-tooltip v-if="isWifiDevice(device.id)" title="断开无线连接">
+                      <a-button
+                        type="text"
+                        size="small"
+                        danger
+                        :icon="h(DisconnectOutlined)"
+                        :loading="disconnectingDevices[device.id]"
+                        @click.stop="disconnectWifiDevice(device.id)"
+                        class="disconnect-btn"
+                      />
+                    </a-tooltip>
+                  </div>
                 </div>
               </div>
             </a-checkbox>
@@ -246,7 +297,8 @@ import {
   ApartmentOutlined,
   CopyOutlined,
   FileTextOutlined,
-  EditOutlined
+  EditOutlined,
+  DisconnectOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
 
@@ -259,6 +311,12 @@ const currentPageStructure = ref(null);
 const currentDeviceId = ref(null);
 const pageStructureRefreshing = ref(false);
 const screenMirrorType = ref('scrcpy'); // 默认使用 Scrcpy
+
+// WiFi 连接相关
+const wifiIp = ref('');
+const connecting = ref(false);
+const disconnecting = ref(false);
+const disconnectingDevices = reactive({});
 
 // 自定义设备名称相关
 const editNameModalVisible = ref(false);
@@ -347,6 +405,104 @@ function cancelEditName() {
   editNameModalVisible.value = false;
   editingDevice.value = null;
   customDeviceName.value = '';
+}
+
+// 判断是否为 WiFi 设备（IP地址格式）
+function isWifiDevice(deviceId) {
+  return /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d+$/.test(deviceId);
+}
+
+// 计算属性：是否有 WiFi 设备
+const hasWifiDevices = computed(() => {
+  return projectStore.devices.some(device => isWifiDevice(device.id));
+});
+
+// WiFi 连接
+async function connectWifi() {
+  if (!wifiIp.value.trim()) {
+    message.warning('请输入 IP 地址和端口');
+    return;
+  }
+
+  connecting.value = true;
+  try {
+    const result = await window.electronAPI.adbConnectWifi(wifiIp.value);
+
+    if (result.success) {
+      message.success('WiFi 连接成功！');
+      wifiIp.value = ''; // 清空输入框
+      // 刷新设备列表
+      await refreshDevices();
+    } else {
+      message.error('WiFi 连接失败: ' + (result.error || result.output));
+    }
+  } catch (error) {
+    message.error('操作失败: ' + error.message);
+  } finally {
+    connecting.value = false;
+  }
+}
+
+// 断开单个 WiFi 设备
+async function disconnectWifiDevice(deviceId) {
+  disconnectingDevices[deviceId] = true;
+  try {
+    const result = await window.electronAPI.disconnectWifiAdb(deviceId);
+
+    if (result.success) {
+      message.success(`已断开设备: ${deviceId}`);
+      // 刷新设备列表
+      await refreshDevices();
+    } else {
+      message.error('断开失败: ' + result.error);
+    }
+  } catch (error) {
+    message.error('操作失败: ' + error.message);
+  } finally {
+    disconnectingDevices[deviceId] = false;
+  }
+}
+
+// 断开所有 WiFi 设备
+async function disconnectAllWifi() {
+  const wifiDevices = projectStore.devices.filter(device => isWifiDevice(device.id));
+
+  if (wifiDevices.length === 0) {
+    message.warning('当前没有 WiFi 连接的设备');
+    return;
+  }
+
+  Modal.confirm({
+    title: '确认断开所有 WiFi 设备',
+    content: `确定要断开 ${wifiDevices.length} 个 WiFi 连接的设备吗？`,
+    okText: '确认',
+    cancelText: '取消',
+    onOk: async () => {
+      disconnecting.value = true;
+      let successCount = 0;
+
+      for (const device of wifiDevices) {
+        try {
+          const result = await window.electronAPI.disconnectWifiAdb(device.id);
+          if (result.success) {
+            successCount++;
+          }
+        } catch (error) {
+          console.error('断开设备失败:', device.id, error);
+        }
+      }
+
+      disconnecting.value = false;
+
+      if (successCount > 0) {
+        message.success(`已断开 ${successCount} 个设备`);
+        // 刷新设备列表
+        await refreshDevices();
+      } else {
+        message.error('断开失败');
+      }
+    }
+  });
 }
 
 function isDeviceSelected(deviceId) {
@@ -824,6 +980,37 @@ async function handleWifiScrcpy(deviceId) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.device-id-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: space-between;
+}
+
+.disconnect-btn {
+  padding: 0 4px;
+  height: 20px;
+  font-size: 12px;
+  opacity: 0.6;
+  transition: opacity 0.2s;
+}
+
+.disconnect-btn:hover {
+  opacity: 1;
+}
+
+.wifi-connect-section {
+  padding: 12px;
+  background: rgba(24, 144, 255, 0.08);
+  border-radius: 6px;
+  border: 1px solid rgba(24, 144, 255, 0.2);
+}
+
+:global(.ant-theme-dark) .wifi-connect-section {
+  background: rgba(24, 144, 255, 0.05);
+  border-color: rgba(24, 144, 255, 0.15);
 }
 
 .device-actions {

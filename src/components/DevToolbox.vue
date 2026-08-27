@@ -22,37 +22,6 @@
 
       <a-divider />
 
-      <!-- 无线连接 -->
-      <div class="tool-section">
-        <h4>
-          <WifiOutlined /> ADB 无线连接
-        </h4>
-        <a-space>
-          <a-input
-            v-model:value="wifiIp"
-            placeholder="192.168.1.100:5555"
-            style="width: 200px"
-            :disabled="connecting"
-          >
-            <template #prefix>
-              <WifiOutlined />
-            </template>
-          </a-input>
-          <a-button
-            type="primary"
-            :loading="connecting"
-            @click="connectWifi"
-          >
-            连接
-          </a-button>
-          <a-typography-text type="secondary">
-            先在手机上执行: adb tcpip 5555
-          </a-typography-text>
-        </a-space>
-      </div>
-
-      <a-divider />
-
       <!-- 批量操作 -->
       <div class="tool-section">
         <h4>批量快捷操作</h4>
@@ -153,7 +122,6 @@ import { ref, computed, h } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import {
   RocketOutlined,
-  WifiOutlined,
   CameraOutlined,
   ClearOutlined,
   CloseCircleOutlined,
@@ -168,8 +136,6 @@ const projectStore = useProjectStore();
 
 // 状态
 const buildingRelease = ref(false);
-const wifiIp = ref('');
-const connecting = ref(false);
 const selectedLogcatDevice = ref(null);
 const logcatRunning = ref(false);
 
@@ -204,36 +170,6 @@ async function buildRelease() {
   } finally {
     buildingRelease.value = false;
     // 编译完成后保持日志区显示，用户可手动关闭
-  }
-}
-
-// WiFi 连接
-async function connectWifi() {
-  if (!wifiIp.value.trim()) {
-    message.warning('请输入 IP 地址和端口');
-    return;
-  }
-
-  connecting.value = true;
-  try {
-    const result = await window.electronAPI.adbConnectWifi(wifiIp.value);
-
-    if (result.success) {
-      message.success('WiFi 连接成功！');
-      // 刷新设备列表
-      setTimeout(async () => {
-        const devicesResult = await window.electronAPI.getAdbDevices();
-        if (devicesResult.success) {
-          projectStore.setDevices(devicesResult.devices);
-        }
-      }, 1000);
-    } else {
-      message.error('WiFi 连接失败: ' + (result.error || result.output));
-    }
-  } catch (error) {
-    message.error('操作失败: ' + error.message);
-  } finally {
-    connecting.value = false;
   }
 }
 
