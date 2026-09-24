@@ -448,7 +448,7 @@
 </template>
 
 <script setup>
-import { ref, h, reactive, computed, onMounted } from 'vue';
+import { ref, h, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 import { message, Empty, Modal } from 'ant-design-vue';
 import {
   ReloadOutlined,
@@ -487,6 +487,19 @@ const disconnecting = ref(false);
 const disconnectingDevices = reactive({});
 const scanning = ref(false);
 const scannedDevices = ref([]);
+
+function addScannedDevice(device) {
+  if (!device?.address || scannedDevices.value.some((item) => item.address === device.address)) return;
+  scannedDevices.value.push(device);
+}
+
+onMounted(() => {
+  window.electronAPI.onAdbDeviceFound(addScannedDevice);
+});
+
+onBeforeUnmount(() => {
+  window.electronAPI.removeAdbDeviceFoundListener();
+});
 
 // IP输入框的ref
 const ip1Ref = ref(null);
@@ -605,7 +618,7 @@ async function scanDevices() {
     const result = await window.electronAPI.scanAdbDevices(parseInt(port.value) || 5555);
 
     if (result.success) {
-      scannedDevices.value = result.devices;
+      scannedDevices.value = result.devices || [];
 
       if (result.devices.length > 0) {
         message.success({
@@ -647,8 +660,8 @@ async function quickConnect(address) {
 
     if (result.success) {
       message.success(`已连接到 ${address}`);
-      // 清空扫描结果
-      scannedDevices.value = [];
+      // 只移除已连接的设备，保留其他扫描结果以便逐个连接
+      scannedDevices.value = scannedDevices.value.filter((device) => device.address !== address);
       // 刷新设备列表
       await refreshDevices();
     } else {

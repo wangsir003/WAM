@@ -1,16 +1,25 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, nativeImage } from 'electron';
-import { spawn, exec } from 'child_process';
+import { spawn, exec, execFile } from 'child_process';
 import { createHash } from 'crypto';
 import { readFile, readdir, stat, writeFile, mkdir, unlink, access } from 'fs/promises';
 import { createWriteStream } from 'fs';
 import { join, basename, dirname, isAbsolute, relative } from 'path';
 import { fileURLToPath } from 'url';
-import { homedir } from 'os';
+import { homedir, networkInterfaces } from 'os';
 import { existsSync } from 'fs';
 import { promisify } from 'util';
 import { ScreenMirrorManager, ScreenMirrorType } from './screenMirrorStrategy.js';
 import { projectTypeDetector } from './projectTypeDetector.js';
 import { commitGitFiles, readGitChanges } from './gitService.js';
+import {
+  buildScanTargets,
+  createTaskLimiter,
+  getScannableSubnets,
+  isAdbConnectSuccess,
+  parseAdbDeviceAddresses,
+  parseArpAddresses,
+  scanTcpAddresses
+} from './adbDeviceScanner.mjs';
 // 动态导入 app-info-parser 以兼容打包后的环境
 let AppInfoParser;
 try {
@@ -671,6 +680,18 @@ function executeCommand(command, args, cwd = null) {
     });
 
     process.on('error', reject);
+  });
+}
+
+function executeCommandWithTimeout(command, args, timeout) {
+  return new Promise((resolve) => {
+    execFile(command, args, { timeout, windowsHide: true }, (error, stdout, stderr) => {
+      resolve({
+        success: !error,
+        output: `${stdout || ''}${stderr || ''}`,
+        error
+      });
+    });
   });
 }
 
@@ -1345,130 +1366,93 @@ ipcMain.handle('adb-connect-wifi', async (event, ipAddress) => {
 // 扫描局域网内的ADB设备（5555端口）
 ipcMain.handle('scan-adb-devices', async (event, port = 5555) => {
   try {
-    const os = await import('os');
-
-    // 获取本机IP地址
-    const interfaces = os.networkInterfaces();
-    let localIP = null;
-    let subnet = null;
-
-    // 查找活动的网络接口
-    for (const name of Object.keys(interfaces)) {
-      for (const iface of interfaces[name]) {
-        // 跳过内部和非IPv4地址
-        if (iface.family === 'IPv4' && !iface.internal) {
-          localIP = iface.address;
-          // 提取子网前缀（例如：192.168.1）
-          const parts = localIP.split('.');
-          subnet = `${parts[0]}.${parts[1]}.${parts[2]}`;
-          break;
-        }
-      }
-      if (subnet) break;
+    const scanPort = Number(port);
+    if (!Number.isInteger(scanPort) || scanPort < 1 || scanPort > 65535) {
+      return { success: false, error: '端口号必须在 1-65535 之间', devices: [] };
     }
 
-    if (!subnet) {
+    const subnets = getScannableSubnets(networkInterfaces());
+    if (subnets.length === 0) {
       return { success: false, error: '无法获取本机IP地址', devices: [] };
     }
 
     mainWindow.webContents.send('log-output', {
       type: 'stdout',
-      data: `\n正在扫描局域网 ${subnet}.0/24 的 ${port} 端口...\n`
+      data: `\n正在扫描网段 ${subnets.map((item) => item.cidr).join(', ')} 的 ${scanPort} 端口...\n`
     });
 
-    // 先获取已连接的ADB设备
-    let existingDevices = [];
+    const devicesByAddress = new Map();
+    let connectedAddresses = [];
     try {
       const adbOutput = await executeCommand('adb', ['devices']);
-      const lines = adbOutput.split('\n');
-      for (const line of lines) {
-        const match = line.match(/^(\d+\.\d+\.\d+\.\d+:\d+)\s+device/);
-        if (match) {
-          existingDevices.push(match[1]);
-        }
+      connectedAddresses = parseAdbDeviceAddresses(adbOutput, scanPort);
+      for (const address of connectedAddresses) {
+        const ip = address.slice(0, address.lastIndexOf(':'));
+        const device = { ip, port: scanPort, address, connected: true };
+        devicesByAddress.set(address, device);
+        mainWindow.webContents.send('adb-device-found', device);
       }
     } catch (error) {
       console.log('获取已连接设备失败:', error);
     }
 
-    // 扫描整个子网（1-254）
-    const devices = [];
-    const scanPromises = [];
-    const batchSize = 50; // 每批扫描50个IP
-    const timeout = 2000; // 增加超时时间到2秒
-
-    // 分批扫描以提高成功率
-    for (let batch = 0; batch < 254; batch += batchSize) {
-      const batchPromises = [];
-
-      for (let i = batch + 1; i <= Math.min(batch + batchSize, 254); i++) {
-        const ip = `${subnet}.${i}`;
-        const address = `${ip}:${port}`;
-
-        // 跳过本机IP
-        if (ip === localIP) continue;
-
-        const scanPromise = (async () => {
-          try {
-            // 使用adb connect测试，但立即断开
-            const result = await new Promise((resolve) => {
-              exec(`adb connect ${address}`, { timeout: timeout }, (error, stdout, stderr) => {
-                // 不管成功失败都resolve，避免中断扫描
-                const output = stdout + stderr;
-
-                // 检查是否连接成功
-                if (output.includes('connected') || output.includes('already connected')) {
-                  resolve({ success: true, address, output });
-                } else {
-                  resolve({ success: false, address, output });
-                }
-              });
-            });
-
-            if (result.success) {
-              // 检查是否是新发现的设备（不在已连接列表中）
-              if (!existingDevices.includes(address)) {
-                devices.push({ ip, port, address });
-
-                mainWindow.webContents.send('log-output', {
-                  type: 'success',
-                  data: `  ✓ 发现设备: ${address}\n`
-                });
-              }
-            }
-          } catch (error) {
-            // 忽略单个IP的错误，继续扫描
-          }
-        })();
-
-        batchPromises.push(scanPromise);
-      }
-
-      // 等待当前批次完成
-      await Promise.all(batchPromises);
-
-      // 显示进度
-      const progress = Math.min(batch + batchSize, 254);
-      mainWindow.webContents.send('log-output', {
-        type: 'stdout',
-        data: `  扫描进度: ${progress}/254\n`
-      });
+    let arpAddresses = [];
+    try {
+      arpAddresses = parseArpAddresses(await executeCommand('arp', ['-a']));
+    } catch (error) {
+      console.log('获取局域网邻居失败:', error.message);
     }
 
-    // 对所有新发现的设备断开连接，避免影响后续操作
-    for (const device of devices) {
-      try {
-        await executeCommand('adb', ['disconnect', device.address]);
-      } catch (error) {
-        // 忽略断开错误
+    const priorityAddresses = [
+      ...connectedAddresses.map((address) => address.slice(0, address.lastIndexOf(':'))),
+      ...arpAddresses
+    ];
+    const scanTargets = buildScanTargets(subnets, priorityAddresses);
+    let lastProgress = 0;
+    const validationPromises = [];
+    const limitAdbValidation = createTaskLimiter(4);
+
+    await scanTcpAddresses(scanTargets, scanPort, {
+      concurrency: 512,
+      timeout: 500,
+      onOpen: (ip) => {
+        const address = `${ip}:${scanPort}`;
+        if (devicesByAddress.has(address)) return;
+
+        validationPromises.push(limitAdbValidation(async () => {
+          const result = await executeCommandWithTimeout('adb', ['connect', address], 5000);
+          if (!isAdbConnectSuccess(result.output) || devicesByAddress.has(address)) return;
+
+          const device = { ip, port: scanPort, address, connected: false };
+          devicesByAddress.set(address, device);
+          await executeCommandWithTimeout('adb', ['disconnect', address], 5000);
+          mainWindow.webContents.send('adb-device-found', device);
+          mainWindow.webContents.send('log-output', {
+            type: 'success',
+            data: `  ✓ 发现 ADB 设备: ${address}\n`
+          });
+        }));
+      },
+      onProgress: (completed, total) => {
+        if (completed - lastProgress < 2048 && completed !== total) return;
+        lastProgress = completed;
+        mainWindow.webContents.send('log-output', {
+          type: 'stdout',
+          data: `  扫描进度: ${completed}/${total}\n`
+        });
       }
-    }
+    });
+    await Promise.all(validationPromises);
+
+    const devices = [...devicesByAddress.values()].sort((left, right) =>
+      left.ip.localeCompare(right.ip, undefined, { numeric: true })
+    );
 
     mainWindow.webContents.send('log-output', {
       type: devices.length > 0 ? 'success' : 'info',
       data: devices.length > 0
-        ? `✓ 扫描完成，发现 ${devices.length} 个新设备: ${devices.map(d => d.address).join(', ')}\n`
-        : `ⓘ 扫描完成，未发现新的可用设备\n`
+        ? `✓ 扫描完成，发现 ${devices.length} 个设备: ${devices.map(d => d.address).join(', ')}\n`
+        : `ⓘ 扫描完成，未发现可连接的 ADB 设备\n`
     });
 
     return { success: true, devices };
