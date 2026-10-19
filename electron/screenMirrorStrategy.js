@@ -177,10 +177,8 @@ export class ScrcpyStrategy extends ScreenMirrorStrategy {
       const scrcpyArgs = [
         '-s', deviceId,
         '--window-title', `Scrcpy - ${deviceId}`,
-        '--stay-awake',
-        '--turn-screen-off',
-        '--power-off-on-close',
-        '--no-audio'
+        '--stay-awake',           // 保持设备唤醒，防止自动息屏
+        '--no-audio'              // 不传输音频
       ];
 
       const spawnOptions = {
