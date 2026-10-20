@@ -1,0 +1,2020 @@
+<template>
+  <section class="robot-setup" :class="{ light: !isDark }">
+    <header class="setup-topbar">
+      <button class="back-button" :disabled="operationBusy" @click="$emit('close')"><ArrowLeftOutlined /> 返回工作台</button>
+      <span class="topbar-title"><span class="brand-dot" /> WAM <span class="topbar-divider">/</span> 设备配置中心</span>
+      <span class="topbar-help">操作期间保持设备供电</span>
+    </header>
+
+    <div ref="scrollPane" class="setup-scroll">
+      <div class="setup-container">
+        <div class="setup-hero">
+          <div>
+            <div class="eyebrow"><span /> ROBOT SETUP GUIDE</div>
+            <h1>配置机器人<span>。</span></h1>
+            <p>完成设备准备、应用安装与配置核对。</p>
+          </div>
+          <div class="robot-visual" aria-hidden="true">
+            <svg viewBox="0 0 230 170" fill="none">
+              <ellipse cx="120" cy="146" rx="67" ry="12" fill="currentColor" opacity=".05" />
+              <circle cx="120" cy="82" r="69" stroke="currentColor" opacity=".08" />
+              <circle cx="120" cy="82" r="54" stroke="currentColor" stroke-dasharray="3 8" opacity=".18" />
+              <path d="M120 36V23" stroke="currentColor" stroke-width="3" /><circle cx="120" cy="20" r="5" fill="currentColor" />
+              <rect x="76" y="40" width="88" height="76" rx="26" fill="currentColor" opacity=".12" />
+              <rect x="76" y="40" width="88" height="76" rx="26" stroke="currentColor" stroke-width="2" opacity=".7" />
+              <rect x="87" y="55" width="66" height="37" rx="14" fill="currentColor" opacity=".13" />
+              <path d="M99 75c0-7 9-7 9 0m24 0c0-7 9-7 9 0" stroke="currentColor" stroke-width="4" stroke-linecap="round" />
+              <path d="M111 101h18m-60-36v23m102-23v23" stroke="currentColor" stroke-width="4" stroke-linecap="round" opacity=".7" />
+              <path d="M100 124h40m-32 8h24" stroke="currentColor" stroke-width="4" stroke-linecap="round" opacity=".3" />
+              <circle cx="180" cy="44" r="14" fill="currentColor" opacity=".15" /><path d="m174 44 4 4 8-8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M46 70h10m-5-5v10m130 44h8m-4-4v8" stroke="currentColor" stroke-width="2" opacity=".5" />
+              <circle cx="53" cy="117" r="3" fill="currentColor" opacity=".4" />
+            </svg>
+          </div>
+        </div>
+
+        <div class="setup-workspace">
+          <aside class="step-sidebar">
+            <div class="progress-heading"><span>配置进度</span><strong>{{ completed.length }} <small>/ {{ steps.length }}</small></strong></div>
+            <div class="overall-track"><span :style="{ width: `${completed.length / steps.length * 100}%` }" /></div>
+            <nav class="step-navigation" aria-label="配置步骤">
+              <button v-for="(step, index) in steps" :key="step.title" class="step-nav" :class="{ current: current === index && !finished, done: completed.includes(index) }" :disabled="operationBusy" :aria-label="`第 ${index + 1} 步：${step.title}`" :aria-current="current === index ? 'step' : undefined" @click="goToStep(index)">
+                <span class="step-number"><CheckOutlined v-if="completed.includes(index)" /><span v-else>{{ String(index + 1).padStart(2, '0') }}</span></span>
+                <span class="step-nav-text"><strong>{{ step.title }}</strong><small>{{ step.caption }}</small></span>
+                <RightOutlined v-if="current === index && !finished" class="nav-chevron" />
+              </button>
+            </nav>
+            <div class="sidebar-device"><span class="connection-dot" :class="{ connected: readyDevices.length }" /><span>{{ readyDevices.length ? `${readyDevices.length} 台 USB 设备已就绪` : '等待 USB 设备连接' }}</span></div>
+          </aside>
+
+          <main class="step-panel" aria-label="配置教程">
+            <div v-if="finished" class="completion-panel">
+              <div class="completion-icon"><CheckOutlined /></div>
+              <div class="eyebrow">ALL SET</div><h2>准备完成，开始工作吧</h2>
+              <p>设备准备、应用安装、自动化配置与 WiFi 调试已全部确认。</p>
+              <div class="completion-details"><span>已完成步骤<strong>{{ steps.length }} / {{ steps.length }}</strong></span><span>已安装版本<strong>{{ installedVersion || '已确认' }}</strong></span><span>目标设备<strong>{{ selectedDevice || '—' }}</strong></span></div>
+              <button class="primary-button" @click="$emit('close')">返回工作台 <ArrowRightOutlined /></button>
+              <button class="text-button" @click="finished = false; current = steps.length - 1">返回检查配置</button>
+            </div>
+
+            <template v-else>
+              <div class="step-panel-header"><span class="step-kicker">STEP {{ String(current + 1).padStart(2, '0') }} <span>/ {{ String(steps.length).padStart(2, '0') }}</span></span><span class="step-category"><component :is="steps[current].icon" /> {{ steps[current].category }}</span></div>
+              <div class="step-content" :key="current">
+                <h2>{{ steps[current].heading }}</h2>
+
+                <template v-if="current === 0">
+                  <figure class="screen-connection-figure">
+                    <img :src="screenConnectionImage" alt="机器人主板屏幕连接位置示意图，标出了屏幕连接线与主板接口" />
+                    <figcaption><DesktopOutlined /> 按图连接屏幕排线</figcaption>
+                  </figure>
+                  <label class="confirmation-check"><input v-model="checks.screen" type="checkbox" /><span>屏幕连接线已接入主板</span></label>
+                </template>
+
+                <template v-else-if="current === 1">
+                  <div class="notice amber"><WarningOutlined /><div><strong>部分设备需恢复出厂才能投屏</strong><p>将清除全部数据，请先备份。</p></div></div>
+                  <div class="instruction-block"><div class="instruction-label"><span>01</span> 在机器人 Android 端打开</div><div class="settings-path"><span>设置</span><RightOutlined /><span>系统</span><RightOutlined /><span>重置选项</span></div><div class="setting-row"><span>清除所有数据（恢复出厂设置）</span><RightOutlined /></div></div>
+                  <div class="instruction-block"><div class="instruction-label"><span>02</span> 确认恢复，等待重启进入系统</div></div>
+                  <label class="confirmation-check"><input v-model="checks.reset" type="checkbox" /><span>设备已恢复出厂设置，并已完成重启</span></label>
+                </template>
+
+                <template v-else-if="current === 2">
+                  <div class="instruction-block"><div class="instruction-label"><span>01</span> 连续点击版本号</div><div class="settings-path"><span>设置</span><RightOutlined /><span>关于设备</span><RightOutlined /><span>版本号</span></div><div class="quote-box">直到出现提示：<strong>“您已处于开发者模式，无需进行此操作”</strong></div></div>
+                  <div class="instruction-block"><div class="instruction-label"><span>02</span> 设置以下两项</div><div class="settings-path"><span>设置</span><RightOutlined /><span>系统</span><RightOutlined /><span>开发者选项</span></div><div class="settings-preview"><div><span>USB 调试</span><b>开启</b></div><div><span>日志记录器缓冲区大小</span><b>8M</b></div></div></div>
+                  <label class="confirmation-check"><input v-model="checks.developer" type="checkbox" /><span>已开启 USB 调试，日志记录器缓冲区已设为 8M</span></label>
+                </template>
+
+                <template v-else-if="current === 3">
+                  <div class="display-settings"><div class="phone-preview" aria-hidden="true"><div class="phone-screen"><span /><span /><span /><i /></div><span class="rotation-mark">↻ 90°</span></div><div class="display-settings-copy"><div class="instruction-label">设置 → 更多设置</div><div class="target-setting"><span>主屏旋转</span><strong>90<small>°</small></strong></div><div class="target-setting"><span>显示密度</span><strong>160<small> dpi</small></strong></div></div></div>
+                  <p class="inline-hint">调整后，确认屏幕为竖屏且内容完整。</p>
+                  <label class="confirmation-check"><input v-model="checks.display" type="checkbox" /><span>已确认主屏旋转为 90°，显示密度为 160</span></label>
+                </template>
+
+                <template v-else-if="current === 4">
+                  <div class="usb-diagram"><span><DesktopOutlined />电脑</span><div><i /><span>USB 公对公调试线</span><i /></div><span><AndroidOutlined />机器人 Android 端</span></div>
+                  <p class="body-copy">弹出 USB 调试授权时，选择<strong>允许</strong>。</p>
+                  <div class="device-section-heading"><strong>USB 设备 <span>{{ usbDevices.length }}</span></strong><button class="secondary-button small" :disabled="refreshing || operationBusy" @click="refreshDevices"><ReloadOutlined :spin="refreshing" /> {{ refreshing ? '检测中' : '刷新设备' }}</button></div>
+                  <div v-if="deviceError" class="notice error" role="alert"><InfoCircleOutlined /><p>{{ deviceError }}</p></div>
+                  <div v-if="!usbDevices.length" class="device-empty"><UsbOutlined /><strong>未检测到 USB 设备</strong><p>连接后刷新；仍未出现，请检查前序设置和调试线。</p></div>
+                  <div v-else class="device-list"><label v-for="device in usbDevices" :key="device.id" class="device-option" :class="{ selected: selectedDevice === device.id, unavailable: device.state !== 'device' }"><input v-model="selectedDevice" type="radio" :value="device.id" :disabled="device.state !== 'device' || operationBusy" /><span class="device-option-icon"><AndroidOutlined /></span><span class="device-name"><strong>{{ device.model }}</strong><small>{{ device.id }}</small></span><span class="device-state" :class="device.state">{{ deviceStateLabel(device.state) }}</span></label></div>
+                  <p v-if="usbDevices.some(device => device.state === 'unauthorized')" class="inline-hint">设备未授权：请在机器人屏幕上允许此电脑进行 USB 调试，然后刷新。</p>
+                  <p v-if="usbDevices.some(device => device.state === 'offline')" class="inline-hint">设备离线：请重新插拔 USB 线，并确认设备已启动。</p>
+                  <div class="mirror-card">
+                    <div class="mirror-heading"><span class="mirror-icon"><DesktopOutlined /></span><div><strong>USB 投屏</strong><p>打开投屏窗口，用鼠标和键盘继续配置。</p></div></div>
+                    <div class="mirror-controls">
+                      <fieldset class="mirror-tools" :disabled="operationBusy"><legend class="sr-only">投屏工具</legend><label v-for="tool in mirrorTools" :key="tool.type" :class="{ selected: mirrorType === tool.type }"><input v-model="mirrorType" type="radio" name="robot-mirror-tool" :value="tool.type" /><span>{{ tool.name }}</span></label></fieldset>
+                      <button class="primary-button" :disabled="!selectedReadyDevice || operationBusy" @click="startUsbMirror"><LoadingOutlined v-if="mirrorLoading" /><DesktopOutlined v-else />{{ mirrorLoading ? '正在打开…' : '打开 USB 投屏' }}</button>
+                    </div>
+                    <p v-if="!selectedReadyDevice" class="inline-hint">连接并授权 USB 设备后即可投屏。</p>
+                    <p v-else-if="mirrorFeedback" class="mirror-feedback" :class="{ error: mirrorFeedback.error }" :role="mirrorFeedback.error ? 'alert' : 'status'"><InfoCircleOutlined v-if="mirrorFeedback.error" /><CheckCircleFilled v-else />{{ mirrorFeedback.message }}</p>
+                    <p v-else class="inline-hint">投屏期间请保持 USB 连接。</p>
+                  </div>
+                </template>
+
+                <template v-else-if="current === 5">
+                  <div class="root-summary">
+                    <div class="root-warning"><WarningOutlined /><strong>ROOT 操作会重启设备</strong></div>
+                    <p>仅对当前选中的 USB 设备执行，并等待设备在 ADB 中重新连接。</p>
+                    <ol><li><code>adb root</code></li><li><code>adb remount</code></li><li><code>adb reboot</code></li></ol>
+                  </div>
+                  <div class="device-section-heading"><strong>ROOT 目标设备</strong><span class="root-target">{{ selectedReadyDevice ? `${selectedReadyDevice.model} · ${selectedReadyDevice.id}` : '未连接' }}</span></div>
+                  <div v-if="rootProgress" class="root-progress" :class="{ error: rootProgress.phase === 'error', success: rootProgress.phase === 'success' }" :role="rootProgress.phase === 'error' ? 'alert' : 'status'">
+                    <LoadingOutlined v-if="rootBusy" />
+                    <CheckCircleFilled v-else-if="rootProgress.phase === 'success'" />
+                    <WarningOutlined v-else-if="rootProgress.phase === 'error'" />
+                    <span>{{ rootProgress.message }}</span>
+                  </div>
+                  <p v-else-if="rootCompletedForDevice" class="root-progress success" role="status"><CheckCircleFilled />ROOT、remount 与 reboot 命令已执行，请等待设备启动。</p>
+                  <button class="primary-button root-button" :disabled="!selectedReadyDevice || rootBusy || rootCompletedForDevice" @click="runRootSetup">
+                    <LoadingOutlined v-if="rootBusy" />
+                    <ReloadOutlined v-else-if="rootCompletedForDevice" />
+                    <SettingOutlined v-else />
+                    {{ rootBusy ? rootProgress?.message || '正在执行 ROOT…' : rootCompletedForDevice ? '设备重启中' : '执行 ROOT 并重启' }}
+                  </button>
+                  <p v-if="rootCompletedForDevice" class="inline-hint">等待左侧 USB 设备重新就绪后，再继续安装。</p>
+                </template>
+
+                <template v-else-if="current === 6">
+                  <div class="release-card"><div class="release-icon"><AndroidOutlined /></div><div class="release-name"><strong>{{ release?.name || '机器人控制端' }}</strong><span>{{ release ? `v${release.versionName}` : checkingVersion ? '正在获取最新版本…' : '从 AppSpace 获取最新安装包' }}</span></div><span v-if="release" class="release-badge">{{ release.cached ? '本地已缓存' : '最新发布' }}</span></div>
+                  <div class="release-meta"><span><CloudDownloadOutlined /> {{ release?.size ? formatBytes(release.size) : '自动查询版本' }}</span><button class="text-button" :disabled="busy || checkingVersion" @click="checkVersion"><ReloadOutlined :spin="checkingVersion" /> 检查更新</button></div>
+                  <div v-if="versionError" class="notice error" role="alert"><InfoCircleOutlined /><p>{{ versionError }}</p></div>
+                  <div class="install-target"><label for="robot-target">安装到 USB 设备</label><div><select id="robot-target" v-model="selectedDevice" :disabled="busy || !readyDevices.length"><option v-if="!readyDevices.length" value="">暂无已授权的 USB 设备</option><option v-for="device in readyDevices" :key="device.id" :value="device.id">{{ device.model }} · {{ device.id }}</option></select><button class="secondary-button" :disabled="busy || refreshing" aria-label="刷新 USB 设备" @click="refreshDevices"><ReloadOutlined :spin="refreshing" /></button></div></div>
+                  <div v-if="!selectedReadyDevice" class="notice amber"><UsbOutlined /><p>请先连接并授权 USB 设备。<button class="inline-link" @click="goToStep(4)">返回连接步骤</button></p></div>
+                  <div v-if="progress.phase !== 'idle'" class="download-progress" aria-live="polite"><div class="progress-title"><span><LoadingOutlined v-if="busy" /><CheckCircleFilled v-else-if="progress.phase === 'success'" /> {{ progress.message }}</span><strong v-if="progress.percent !== null">{{ progress.percent }}%</strong></div><div class="download-track" role="progressbar" aria-label="安装包下载进度" :aria-valuenow="progress.percent ?? undefined" aria-valuemin="0" aria-valuemax="100"><span :class="{ indeterminate: progress.percent === null && busy, success: progress.phase === 'success', failed: progress.phase === 'error' }" :style="{ width: progress.percent === null ? (busy ? '35%' : '0%') : `${progress.percent}%` }" /></div><div v-if="progress.phase === 'downloading'" class="download-bytes">{{ formatBytes(progress.received || 0) }} / {{ progress.total ? formatBytes(progress.total) : '正在计算大小' }}</div></div>
+                  <button class="primary-button install-button" :disabled="busy || !selectedReadyDevice" @click="installApp"><LoadingOutlined v-if="busy" /><DownloadOutlined v-else />{{ busy ? phaseLabel : progress.phase === 'error' ? '重试下载并安装' : installedForDevice ? '重新检查并安装' : '下载并安装最新应用' }}</button>
+                  <div class="cache-note"><SafetyCertificateOutlined /><p>安装前检查更新；无更新时复用本地安装包。</p></div>
+                  <p class="source-link">应用来源 <a href="http://appspace.abhwkj.cn/rb" target="_blank" rel="noreferrer">appspace.abhwkj.cn/rb <ExportOutlined /></a></p>
+                </template>
+
+                <template v-else-if="current === 7">
+                  <div class="instruction-block"><div class="instruction-label"><span>01</span> 连续点击屏幕右上角，输入密码进入首页</div><div class="password-card"><span><LockOutlined /> 首页密码</span><code>robot123</code><button class="secondary-button small" @click="copyPassword"><CopyOutlined /> {{ copied ? '已复制' : '复制' }}</button></div></div>
+                  <div class="instruction-block">
+                    <div class="instruction-label"><span>02</span> 打开首页顶部「网络自动化配置」</div>
+                    <div class="automation-review">
+                      <p>对照<strong>路由表规划</strong>，核对三项配置</p>
+                      <div class="automation-items"><span><CheckOutlined />底座 IP</span><span><CheckOutlined />以太网配置</span><span><CheckOutlined />Edge 配置</span></div>
+                    </div>
+                    <div class="automation-fix"><BranchesOutlined /><p><strong>不一致时：</strong>首页 → 机器人底座配置，修改后保存并复核。</p></div>
+                  </div>
+                  <label class="confirmation-check automation-confirmation"><input v-model="checks.automation" type="checkbox" /><span>已核对底座IP、以太网和Edge配置，<strong>与路由表规划一致；</strong></span></label>
+                </template>
+
+                <template v-else-if="current === 8">
+                  <div class="instruction-block"><div class="instruction-label"><span>01</span> 机器人应用首页 →「WIFI 调试」</div></div>
+                  <div class="wifi-guide" aria-label="设备端 WIFI 调试操作示意">
+                    <div class="wifi-guide-heading"><WifiOutlined /><strong>WIFI 调试</strong><span>设备端操作示意</span></div>
+                    <div class="wifi-network-options"><span class="selected"><i />以太网 <b>选中此项</b></span><span><i />WIFI</span></div>
+                    <div class="wifi-address"><span><small>IP 地址</small>当前设备的以太网 IP</span><span><small>端口</small><strong>5555</strong></span></div>
+                    <div class="wifi-enable-example"><span>点击</span><strong>开启 WIFI 调试</strong><ArrowRightOutlined /></div>
+                  </div>
+                  <p class="inline-hint">IP 与路由表规划一致；点击开启后，确认页面显示已开启。</p>
+                  <label class="confirmation-check"><input v-model="checks.wifi" type="checkbox" /><span>已选中以太网，并确认 WiFi 调试已开启</span></label>
+                  <p v-if="checks.wifi && !previousStepsComplete" class="inline-hint">请先完成前 {{ steps.length - 1 }} 步，再完成配置。</p>
+                </template>
+              </div>
+
+              <footer class="step-footer"><button class="secondary-button" :disabled="current === 0 || operationBusy" @click="goToStep(current - 1)"><ArrowLeftOutlined /> 上一步</button><span v-if="current === 6">安装期间请勿拔出 USB 线</span><button class="primary-button" :disabled="!canContinue || operationBusy" @click="completeStep">{{ nextLabel }}<ArrowRightOutlined v-if="current < steps.length - 1" /><CheckOutlined v-else /></button></footer>
+            </template>
+          </main>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>
+
+<script setup>
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { message } from 'ant-design-vue';
+import screenConnectionImage from '@/assets/robot-screen-connection.png';
+import {
+  AndroidOutlined, ArrowLeftOutlined, ArrowRightOutlined, BranchesOutlined, CheckCircleFilled,
+  CheckOutlined, CloudDownloadOutlined, CopyOutlined, DesktopOutlined, DownloadOutlined,
+  ExportOutlined, InfoCircleOutlined, LoadingOutlined, LockOutlined, ReloadOutlined,
+  RightOutlined, SafetyCertificateOutlined, SettingOutlined, UsbOutlined, WarningOutlined, WifiOutlined
+} from '@ant-design/icons-vue';
+
+const props = defineProps({ isDark: { type: Boolean, default: true }, active: Boolean });
+defineEmits(['close']);
+const scrollPane = ref(null);
+const steps = [
+  { title: '连接屏幕', caption: '按图连接屏幕线', heading: '连接屏幕', category: '硬件连接', icon: DesktopOutlined },
+  { title: '恢复出厂设置', caption: '重置设备', heading: '恢复出厂设置', category: '设备准备', icon: SettingOutlined },
+  { title: '开启开发者模式', caption: 'USB 调试 · 日志 8M', heading: '开启开发者模式', category: '系统设置', icon: SettingOutlined },
+  { title: '调整屏幕显示', caption: '旋转 90° · 密度 160', heading: '调整屏幕显示', category: '显示设置', icon: DesktopOutlined },
+  { title: '连接 USB 调试', caption: '连接设备 · USB 投屏', heading: '连接 USB 调试与投屏', category: '设备连接', icon: UsbOutlined },
+  { title: 'ROOT 设备', caption: 'root · remount · reboot', heading: 'ROOT 设备并重启', category: '系统操作', icon: SettingOutlined },
+  { title: '安装机器人应用', caption: '检查更新并安装', heading: '安装机器人应用', category: '应用安装', icon: DownloadOutlined },
+  { title: '校验自动化配置', caption: '核对路由表规划', heading: '核对自动化配置', category: '配置校验', icon: SafetyCertificateOutlined },
+  { title: '开启 WiFi 调试', caption: '选中以太网后开启', heading: '开启 WiFi 调试', category: '网络调试', icon: WifiOutlined }
+];
+const current = ref(0);
+const completed = ref([]);
+const finished = ref(false);
+const checks = reactive({ screen: false, reset: false, developer: false, display: false, automation: false, wifi: false });
+const devices = ref([]);
+const refreshing = ref(false);
+const deviceError = ref('');
+const selectedDevice = ref('');
+const usbDevices = computed(() => devices.value.filter(device => device.usb));
+const readyDevices = computed(() => usbDevices.value.filter(device => device.state === 'device'));
+const selectedReadyDevice = computed(() => readyDevices.value.find(device => device.id === selectedDevice.value));
+const busy = ref(false);
+const rootBusy = ref(false);
+const rootProgress = ref(null);
+const rootDevice = ref('');
+const rootCompletedForDevice = computed(() => selectedDevice.value && rootDevice.value === selectedDevice.value);
+const mirrorTools = [{ type: 'scrcpy', name: 'scrcpy' }, { type: 'qtscrcpy', name: 'QtScrcpy' }];
+const mirrorType = ref('scrcpy');
+const mirrorLoading = ref(false);
+const mirrorFeedback = ref(null);
+const operationBusy = computed(() => busy.value || mirrorLoading.value || rootBusy.value);
+const release = ref(null);
+const checkingVersion = ref(false);
+const versionError = ref('');
+const progress = ref({ phase: 'idle', percent: null, message: '' });
+const installedDevice = ref('');
+const installedVersion = ref('');
+const installedForDevice = computed(() => selectedDevice.value && installedDevice.value === selectedDevice.value);
+const copied = ref(false);
+let pollTimer;
+let copyTimer;
+let removeProgressListener;
+let removeRootProgressListener;
+const phaseLabel = computed(() => ({ checking: '正在检查更新…', verifying: '正在校验缓存…', downloading: '正在下载安装包…', ready: '正在准备安装…', installing: '正在安装应用…' })[progress.value.phase] || '正在处理…');
+const previousStepsComplete = computed(() => steps.slice(0, -1).every((_, index) => completed.value.includes(index)));
+const canContinue = computed(() => [checks.screen, checks.reset, checks.developer, checks.display, !!selectedReadyDevice.value, !!rootCompletedForDevice.value, !!installedForDevice.value, checks.automation, checks.wifi && previousStepsComplete.value][current.value]);
+const nextLabel = computed(() => ['屏幕已连接，继续', '已重启，继续', '已设置，继续', '已调整，继续', '设备已就绪，继续', '已 ROOT 并重启，继续', '安装完成，继续', '已核对，继续', '完成配置'][current.value]);
+
+function goToStep(index) { if (operationBusy.value || index < 0 || index >= steps.length) return; finished.value = false; current.value = index; }
+function completeStep() {
+  if (!canContinue.value || operationBusy.value) return;
+  if (!completed.value.includes(current.value)) completed.value.push(current.value);
+  if (current.value === steps.length - 1) finished.value = true;
+  else current.value++;
+}
+function deviceStateLabel(state) { return { device: '已就绪', offline: '设备离线', unauthorized: '等待授权' }[state] || state; }
+function formatBytes(value) { if (!value) return '0 MB'; return `${(value / 1024 / 1024).toFixed(1)} MB`; }
+async function refreshDevices() {
+  if (refreshing.value || operationBusy.value) return;
+  refreshing.value = true;
+  try {
+    if (!window.electronAPI?.getRobotSetupDevices) throw new Error('请在 WAM 桌面应用中检测 USB 设备');
+    const result = await window.electronAPI.getRobotSetupDevices();
+    if (!result.success) throw new Error(result.error);
+    devices.value = result.devices;
+    deviceError.value = '';
+    const selectedStillConnected = devices.value.some(device => device.id === selectedDevice.value && device.usb);
+    if (!selectedStillConnected && !selectedReadyDevice.value) selectedDevice.value = readyDevices.value[0]?.id || selectedDevice.value;
+  } catch (error) { deviceError.value = error.message; devices.value = []; }
+  finally { refreshing.value = false; }
+}
+async function loadMirrorType() {
+  try {
+    const result = await window.electronAPI?.getScreenMirrorType?.();
+    if (result?.success && mirrorTools.some(tool => tool.type === result.type)) mirrorType.value = result.type;
+  } catch { /* Keep scrcpy available as the default choice. */ }
+}
+async function startUsbMirror() {
+  if (operationBusy.value || !selectedReadyDevice.value) return;
+  const target = selectedDevice.value;
+  const type = mirrorType.value;
+  const toolName = mirrorTools.find(tool => tool.type === type).name;
+  mirrorLoading.value = true;
+  mirrorFeedback.value = null;
+  try {
+    if (!window.electronAPI?.startScreenMirror) throw new Error('请在 WAM 桌面应用中使用 USB 投屏');
+    const result = await window.electronAPI.startScreenMirror(target, type);
+    if (!result.success) throw new Error(result.error || '投屏启动失败，请重试');
+    if (selectedDevice.value === target) mirrorFeedback.value = {
+      error: false,
+      message: result.reused ? `${toolName} 窗口已恢复，可在电脑上继续操作。` : `${toolName} 投屏已打开，可在电脑上继续操作。`
+    };
+  } catch (error) {
+    if (selectedDevice.value === target) mirrorFeedback.value = { error: true, message: error.message };
+  } finally { mirrorLoading.value = false; }
+}
+async function runRootSetup() {
+  if (operationBusy.value || !selectedReadyDevice.value || rootCompletedForDevice.value) return;
+  const target = selectedDevice.value;
+  rootBusy.value = true;
+  rootProgress.value = { phase: 'starting', message: '正在准备 ROOT 操作…' };
+  try {
+    if (!window.electronAPI?.rootRobotSetupDevice) throw new Error('请在 WAM 桌面应用中执行 ROOT 操作');
+    const result = await window.electronAPI.rootRobotSetupDevice(target);
+    if (!result.success) throw new Error(result.error || 'ROOT 操作失败');
+    if (selectedDevice.value !== target) return;
+    rootDevice.value = target;
+    rootProgress.value = { phase: 'success', message: 'ROOT、remount 与 reboot 命令已执行。' };
+    if (!completed.value.includes(5)) completed.value.push(5);
+  } catch (error) {
+    if (selectedDevice.value === target) rootProgress.value = { phase: 'error', message: error.message };
+  } finally { rootBusy.value = false; }
+}
+async function checkVersion() {
+  if (checkingVersion.value || busy.value) return;
+  checkingVersion.value = true;
+  versionError.value = '';
+  try {
+    if (!window.electronAPI?.getRobotSetupVersion) throw new Error('请在 WAM 桌面应用中查询和安装应用');
+    const result = await window.electronAPI.getRobotSetupVersion();
+    if (!result.success) throw new Error(result.error);
+    release.value = result.release;
+  } catch (error) { versionError.value = error.message; }
+  finally { checkingVersion.value = false; }
+}
+async function installApp() {
+  if (busy.value || !selectedReadyDevice.value) return;
+  busy.value = true;
+  versionError.value = '';
+  progress.value = { phase: 'checking', message: '正在查询最新版本…', percent: null };
+  try {
+    const target = selectedDevice.value;
+    const result = await window.electronAPI.installRobotApp(target);
+    if (!result.success) throw new Error(result.error);
+    release.value = result.release;
+    installedDevice.value = target;
+    installedVersion.value = result.release.versionName;
+    if (!completed.value.includes(6)) completed.value.push(6);
+    progress.value = { phase: 'success', message: '应用安装成功，可以继续校验自动化配置', percent: 100 };
+    message.success('机器人应用安装成功');
+  } catch (error) { progress.value = { phase: 'error', message: error.message, percent: null }; }
+  finally { busy.value = false; }
+}
+async function copyPassword() {
+  try { await navigator.clipboard.writeText('robot123'); copied.value = true; clearTimeout(copyTimer); copyTimer = setTimeout(() => { copied.value = false; }, 2000); }
+  catch { message.info('配置入口密码：robot123'); }
+}
+watch(current, (index) => {
+  scrollPane.value?.scrollTo({ top: 0 });
+  if ([4, 5, 6].includes(index)) refreshDevices();
+  if (index === 6) checkVersion();
+});
+watch(() => props.active, (active) => { if (active) { refreshDevices(); loadMirrorType(); } });
+watch(mirrorType, () => { mirrorFeedback.value = null; });
+watch(selectedDevice, (value, previous) => {
+  mirrorFeedback.value = null;
+  if (previous && value !== previous) {
+    completed.value = completed.value.filter(index => index < 4);
+    rootDevice.value = '';
+    rootProgress.value = null;
+    installedDevice.value = ''; installedVersion.value = ''; checks.automation = false; checks.wifi = false;
+    progress.value = { phase: 'idle', percent: null, message: '' }; finished.value = false;
+  }
+});
+onMounted(() => {
+  removeProgressListener = window.electronAPI?.onRobotSetupProgress?.((update) => {
+    progress.value = update;
+    if (update.release) release.value = { ...release.value, ...update.release };
+  });
+  removeRootProgressListener = window.electronAPI?.onRobotSetupRootProgress?.((update) => {
+    rootProgress.value = update;
+  });
+  refreshDevices();
+  loadMirrorType();
+  pollTimer = setInterval(() => { if (props.active && !operationBusy.value) refreshDevices(); }, 8000);
+});
+onBeforeUnmount(() => { clearInterval(pollTimer); clearTimeout(copyTimer); removeProgressListener?.(); removeRootProgressListener?.(); });
+</script>
+
+<style scoped>
+.robot-setup {
+  --bg: #10191e;
+  --surface: #182329;
+  --surface-raised: #1d2b31;
+  --subtle: #142026;
+  --border: #2a383e;
+  --text: #e9f1f1;
+  --muted: #93a7ae;
+  --accent: #76dfbe;
+  --accent-tint: #76dfbe0f;
+  --accent-text: #102e27;
+  height: 100%;
+  color: var(--text);
+  background: var(--bg);
+  font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.robot-setup.light {
+  --bg: #f1f6f5;
+  --surface: #fff;
+  --surface-raised: #f5f9f8;
+  --subtle: #f7faf9;
+  --border: #e0e9e6;
+  --text: #243e3a;
+  --muted: #70817e;
+  --accent: #178768;
+  --accent-tint: #1787680b;
+  --accent-text: #fff;
+}
+button, select, input {
+  font: inherit;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: not-allowed;
+  opacity: .4;
+}
+button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+.setup-topbar {
+  height: 70px;
+  flex-shrink: 0;
+  padding: 0 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  gap: 20px;
+}
+.back-button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 8px 0;
+  font-size: 13px;
+}
+.back-button:hover:not(:disabled) {
+  color: var(--accent);
+}
+.topbar-title {
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  letter-spacing: .5px;
+}
+.brand-dot, .eyebrow > span {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+  border-radius: 2px;
+}
+.topbar-divider {
+  opacity: .4;
+  margin: 0 5px;
+}
+.topbar-help {
+  font-size: 12px;
+  color: var(--muted);
+}
+.setup-scroll {
+  overflow-y: auto;
+  flex: 1;
+  scrollbar-color: var(--border) transparent;
+}
+.setup-container {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 30px 44px 20px;
+}
+.setup-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 18px;
+  padding: 0 8px;
+  min-height: 130px;
+}
+.eyebrow {
+  color: var(--accent);
+  font-size: 10px;
+  letter-spacing: 2px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+h1 {
+  color: var(--text);
+  font-size: 32px;
+  font-weight: 650;
+  margin: 8px 0 8px;
+  letter-spacing: 1px;
+  line-height: 1.3;
+}
+h1 > span {
+  color: var(--accent);
+}
+.setup-hero p {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0;
+  line-height: 1.8;
+}
+.robot-visual {
+  color: var(--accent);
+  width: 195px;
+  height: 135px;
+  margin-right: 10px;
+  flex-shrink: 0;
+}
+.robot-visual svg {
+  width: 100%;
+  height: 100%;
+}
+.setup-workspace {
+  display: grid;
+  grid-template-columns: 253px minmax(0, 1fr);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 14px 44px #0000000b;
+}
+.step-sidebar {
+  display: flex;
+  flex-direction: column;
+  padding: 27px 16px 18px;
+  background: var(--subtle);
+  border-right: 1px solid var(--border);
+}
+.progress-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 12px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.progress-heading strong {
+  font-size: 18px;
+  color: var(--accent);
+}
+.progress-heading small {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 12px;
+}
+.overall-track {
+  height: 3px;
+  background: var(--border);
+  border-radius: 4px;
+  margin: 0 12px 21px;
+  overflow: hidden;
+}
+.overall-track > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width .4s;
+}
+.step-navigation {
+  display: grid;
+  gap: 6px;
+}
+.step-nav {
+  color: var(--muted);
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 10px;
+  border-radius: 10px;
+  text-align: left;
+  position: relative;
+  transition: background .2s, color .2s;
+}
+.step-nav:hover {
+  background: var(--surface-raised);
+}
+.step-nav.current {
+  border-color: var(--border);
+  background: var(--surface-raised);
+  color: var(--text);
+}
+.step-nav.current::before {
+  content: '';
+  position: absolute;
+  width: 3px;
+  height: 22px;
+  background: var(--accent);
+  left: -17px;
+  border-radius: 0 3px 3px 0;
+}
+.step-number {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+}
+.current .step-number {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+.done:not(.current) .step-number {
+  background: var(--accent-tint);
+  color: var(--accent);
+  border-color: transparent;
+}
+.step-nav-text {
+  display: grid;
+  gap: 4px;
+}
+.step-nav-text strong {
+  font-weight: 500;
+  font-size: 13px;
+}
+.step-nav-text small {
+  font-size: 10px;
+  color: var(--muted);
+}
+.nav-chevron {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--accent);
+}
+.sidebar-device {
+  border-top: 1px solid var(--border);
+  padding: 18px 10px 0;
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.connection-dot {
+  width: 6px;
+  height: 6px;
+  background: var(--muted);
+  border-radius: 50%;
+}
+.connection-dot.connected {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+.step-panel {
+  min-width: 0;
+  padding: 30px 36px 22px;
+  display: flex;
+  flex-direction: column;
+  min-height: 600px;
+}
+.step-panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+}
+.step-kicker {
+  font-size: 11px;
+  color: var(--accent);
+  letter-spacing: 1.2px;
+  font-weight: 600;
+}
+.step-kicker > span {
+  color: var(--muted);
+  font-size: 10px;
+  padding-left: 6px;
+}
+.step-category {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  padding: 5px 9px;
+  border-radius: 6px;
+  font-size: 10px;
+}
+.step-content {
+  flex: 1;
+  animation: content-in .25s ease;
+}
+.step-content h2, .completion-panel h2 {
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: .2px;
+  line-height: 1.4;
+  margin: 0 0 10px;
+}
+.screen-connection-figure {
+  margin: 18px 0 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--subtle);
+}
+.screen-connection-figure img {
+  display: block;
+  width: 100%;
+  max-height: min(48vh, 390px);
+  object-fit: contain;
+  background: #fff;
+}
+.screen-connection-figure figcaption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.screen-connection-figure figcaption .anticon {
+  color: var(--accent);
+}
+.notice {
+  display: flex;
+  gap: 10px;
+  padding: 13px 15px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--accent-tint);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+  margin: 18px 0;
+}
+.notice > .anticon {
+  margin-top: 3px;
+  color: var(--accent);
+  font-size: 15px;
+}
+.notice strong {
+  display: block;
+  font-size: 12px;
+  color: var(--text);
+  font-weight: 500;
+}
+.notice p {
+  margin: 0;
+}
+.notice.amber {
+  background: #e4b86408;
+  border-color: #e4b86425;
+}
+.notice.amber > .anticon {
+  color: #d9ac5d;
+}
+.notice.error {
+  border-color: #ed7b7333;
+  background: #ed7b730a;
+  color: #da8c86;
+}
+.notice.error > .anticon {
+  color: #da8c86;
+}
+.instruction-block {
+  margin-top: 18px;
+}
+.instruction-label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--text);
+  margin-bottom: 12px;
+  line-height: 1.8;
+}
+.instruction-label > span {
+  font-size: 10px;
+  color: var(--muted);
+  background: var(--surface-raised);
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+.settings-path {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 11px;
+  color: var(--text);
+  background: var(--subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 13px 17px;
+  font-size: 13px;
+}
+.settings-path .anticon {
+  font-size: 8px;
+  opacity: .6;
+}
+.settings-path > span:last-child {
+  color: var(--accent);
+  font-weight: 600;
+}
+.setting-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 14px 17px;
+  color: #deaaa0;
+  font-size: 13px;
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 8px 8px;
+  margin-top: -4px;
+}
+.setting-row .anticon {
+  font-size: 10px;
+  color: var(--muted);
+}
+.body-copy {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 2;
+  margin: 0;
+}
+.body-copy strong {
+  color: var(--text);
+  font-weight: 500;
+}
+.confirmation-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px;
+  margin: 25px 0 5px;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--accent-tint);
+  cursor: pointer;
+  line-height: 1.7;
+}
+.confirmation-check input {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.automation-confirmation {
+  align-items: center;
+  border-color: var(--accent);
+  padding: 16px;
+  margin-top: 18px;
+  font-size: 13px;
+  font-weight: 400;
+}
+.automation-confirmation strong {
+  color: var(--accent);
+  font-weight: 600;
+}
+.automation-confirmation input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+.quote-box {
+  margin: 12px 0;
+  padding-left: 12px;
+  border-left: 2px solid var(--accent);
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.9;
+}
+.quote-box strong {
+  display: block;
+  font-weight: 400;
+  color: var(--accent);
+}
+.root-summary {
+  margin: 16px 0 20px;
+  padding: 17px 18px;
+  border: 1px solid #e4b86435;
+  border-radius: 8px;
+  background: #e4b86408;
+}
+.root-warning {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #e4b864;
+  font-size: 14px;
+}
+.root-summary > p {
+  margin: 9px 0 14px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.root-summary ol {
+  display: flex;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.root-summary li {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.root-summary code {
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.root-target {
+  max-width: 68%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.root-progress {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 13px 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.root-progress.success { color: var(--accent); }
+.root-progress.error { color: #da8c86; }
+.root-button {
+  min-width: 210px;
+}
+.settings-preview {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 0 17px;
+  background: var(--subtle);
+}
+.settings-preview > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 0;
+  font-size: 13px;
+}
+.settings-preview > div + div {
+  border-top: 1px solid var(--border);
+}
+.settings-preview b {
+  font-size: 16px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.display-settings {
+  display: flex;
+  align-items: center;
+  gap: 40px;
+  margin: 30px 0;
+  padding: 25px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--subtle);
+}
+.phone-preview {
+  width: 86px;
+  height: 146px;
+  border: 2px solid var(--accent);
+  border-radius: 17px;
+  padding: 11px 7px;
+  position: relative;
+  flex-shrink: 0;
+  transform: rotate(-7deg);
+  margin: 4px 12px 15px 5px;
+}
+.phone-screen {
+  width: 100%;
+  height: 100%;
+  background: var(--accent-tint);
+  border-radius: 9px;
+  display: grid;
+  gap: 6px;
+  padding: 23px 10px;
+  position: relative;
+}
+.phone-screen > span {
+  background: var(--accent);
+  opacity: .22;
+  border-radius: 4px;
+}
+.phone-screen > span:first-child {
+  opacity: .5;
+}
+.phone-screen i {
+  position: absolute;
+  width: 18px;
+  height: 3px;
+  background: var(--accent);
+  border-radius: 2px;
+  top: 5px;
+  left: 23px;
+  opacity: .5;
+}
+.rotation-mark {
+  position: absolute;
+  bottom: -23px;
+  left: 12px;
+  color: var(--accent);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.display-settings-copy {
+  flex: 1;
+}
+.display-settings-copy .instruction-label {
+  font-size: 13px;
+  color: var(--text);
+}
+.target-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 0;
+  font-size: 14px;
+}
+.target-setting + .target-setting {
+  border-top: 1px solid var(--border);
+}
+.target-setting > strong {
+  font-size: 25px;
+  color: var(--accent);
+  font-weight: 500;
+}
+.target-setting > strong > small {
+  font-size: 12px;
+}
+.usb-diagram {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 22px;
+  background: var(--subtle);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  gap: 20px;
+  margin-bottom: 17px;
+}
+.usb-diagram > span {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  color: var(--muted);
+  font-size: 10px;
+  min-width: 64px;
+}
+.usb-diagram > span > .anticon {
+  font-size: 30px;
+  color: var(--accent);
+  opacity: .8;
+}
+.usb-diagram > div {
+  display: flex;
+  align-items: center;
+  color: var(--muted);
+  font-size: 10px;
+  gap: 8px;
+  white-space: nowrap;
+}
+.usb-diagram i {
+  width: 24px;
+  height: 1px;
+  border-top: 1px dashed var(--accent);
+  opacity: .5;
+}
+.device-section-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 22px 0 12px;
+}
+.device-section-heading strong {
+  font-size: 12px;
+  font-weight: 500;
+}
+.device-section-heading strong > span {
+  font-size: 10px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  padding: 1px 6px;
+  margin-left: 6px;
+  border-radius: 4px;
+  color: var(--muted);
+}
+.device-empty {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  text-align: center;
+  padding: 28px 15px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  color: var(--muted);
+}
+.device-empty > .anticon {
+  font-size: 27px;
+  opacity: .7;
+}
+.device-empty strong {
+  font-size: 12px;
+  font-weight: 400;
+}
+.device-empty p {
+  font-size: 11px;
+  margin: 0;
+  line-height: 1.9;
+}
+.device-list {
+  display: grid;
+  gap: 9px;
+  max-height: 220px;
+  overflow: auto;
+}
+.device-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.device-option.selected {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+.device-option input {
+  accent-color: var(--accent);
+}
+.device-option.unavailable {
+  cursor: default;
+}
+.device-option-icon {
+  width: 32px;
+  height: 35px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  font-size: 22px;
+}
+.device-name {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.device-name strong {
+  font-size: 12px;
+  font-weight: 500;
+}
+.device-name small {
+  color: var(--muted);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+.device-state {
+  font-size: 10px;
+  color: #d1a96b;
+  flex-shrink: 0;
+}
+.device-state.device {
+  color: var(--accent);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.mirror-card {
+  margin-top: 22px;
+  padding: 18px;
+  background: var(--accent-tint);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+}
+.mirror-heading {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.mirror-icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  border-radius: 11px;
+  background: var(--surface-raised);
+  color: var(--accent);
+  font-size: 20px;
+}
+.mirror-heading strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+.mirror-heading p {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 4px 0 0;
+  line-height: 1.7;
+}
+.mirror-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+}
+.mirror-tools {
+  display: flex;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--subtle);
+  padding: 4px;
+  margin: 0;
+  min-width: 0;
+}
+.mirror-tools label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 5px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.mirror-tools input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+.mirror-tools label.selected {
+  background: var(--surface-raised);
+  color: var(--accent);
+}
+.mirror-tools:disabled {
+  opacity: .5;
+}
+.mirror-tools:disabled label {
+  cursor: not-allowed;
+}
+.mirror-feedback {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1.8;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  margin: 12px 0 0;
+}
+.mirror-feedback.error {
+  color: #da8c86;
+}
+.mirror-card .inline-hint {
+  margin-bottom: 0;
+}
+.inline-hint {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 13px;
+  line-height: 1.9;
+}
+.release-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 20px;
+  background: var(--subtle);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+}
+.release-icon {
+  width: 49px;
+  height: 49px;
+  border-radius: 14px;
+  background: var(--accent-tint);
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  font-size: 29px;
+  flex-shrink: 0;
+}
+.release-name {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.release-name strong {
+  font-size: 15px;
+  font-weight: 500;
+}
+.release-name > span {
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.release-badge {
+  color: var(--accent);
+  background: var(--accent-tint);
+  font-size: 10px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.release-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 10px 0 21px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.release-meta > span {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.install-target > label {
+  font-size: 12px;
+  display: block;
+  margin-bottom: 10px;
+}
+.install-target > div {
+  display: flex;
+  gap: 8px;
+}
+.install-target select {
+  background: var(--subtle);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 10px 12px;
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color-scheme: dark;
+}
+.light .install-target select {
+  color-scheme: light;
+}
+.install-target select:disabled {
+  opacity: .5;
+}
+.install-button {
+  margin: 19px 0 0;
+  width: 100%;
+  justify-content: center;
+  padding: 13px !important;
+}
+.cache-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 10px;
+  margin: 16px 0 0;
+  line-height: 1.9;
+}
+.cache-note > .anticon {
+  margin-top: 3px;
+  color: var(--accent);
+  font-size: 13px;
+}
+.cache-note p {
+  margin: 0;
+  min-width: 0;
+}
+.source-link {
+  font-size: 10px;
+  color: var(--muted);
+  margin: 13px 0 0;
+}
+.source-link a {
+  margin-left: 9px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.source-link a:hover {
+  color: var(--accent);
+}
+.source-link .anticon {
+  font-size: 9px;
+  margin-left: 3px;
+}
+.download-progress {
+  margin-top: 21px;
+}
+.progress-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.8;
+}
+.progress-title > span > .anticon {
+  color: var(--accent);
+  margin-right: 4px;
+}
+.progress-title strong {
+  font-weight: 500;
+  color: var(--accent);
+}
+.download-track {
+  height: 5px;
+  border-radius: 10px;
+  background: var(--border);
+  margin-top: 11px;
+  overflow: hidden;
+}
+.download-track > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 10px;
+  transition: width .2s;
+}
+.download-track .failed {
+  background: #da8c86;
+}
+.download-track .indeterminate {
+  animation: download-wait 1.4s ease-in-out infinite;
+}
+.download-bytes {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 10px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.password-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 15px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--subtle);
+  margin-top: 13px;
+}
+.password-card > span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.password-card > span .anticon {
+  margin-right: 4px;
+}
+.password-card code {
+  font-size: 20px;
+  color: var(--accent);
+  letter-spacing: 1px;
+}
+.password-card button {
+  margin-left: auto;
+}
+.automation-review {
+  padding: 17px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--subtle);
+}
+.automation-review p {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 0 0 13px;
+}
+.automation-review strong {
+  color: var(--accent);
+  margin: 0 3px;
+  font-weight: 600;
+}
+.automation-items {
+  display: flex;
+  gap: 10px;
+}
+.automation-items > span {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px 10px;
+  background: var(--accent-tint);
+}
+.automation-items .anticon {
+  color: var(--accent);
+  font-size: 11px;
+}
+.automation-fix {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+  margin-top: 12px;
+}
+.automation-fix p {
+  margin: 0;
+}
+.automation-fix strong {
+  font-weight: 500;
+}
+.wifi-guide {
+  margin-top: 18px;
+  padding: 22px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--subtle);
+}
+.wifi-guide-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 14px;
+}
+.wifi-guide-heading > .anticon {
+  color: var(--accent);
+}
+.wifi-guide-heading > span:last-child {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10px;
+}
+.wifi-network-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 22px 0;
+}
+.wifi-network-options > span {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  align-items: center;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.wifi-network-options i {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid var(--muted);
+}
+.wifi-network-options .selected {
+  background: var(--accent-tint);
+  border-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+.wifi-network-options .selected i {
+  border: 4px solid var(--accent);
+}
+.wifi-network-options b {
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.wifi-address {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 2px 18px;
+  font-size: 13px;
+}
+.wifi-address small {
+  display: block;
+  margin-bottom: 7px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.wifi-address strong {
+  font-size: 16px;
+  font-weight: 600;
+}
+.wifi-enable-example {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 16px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-size: 14px;
+}
+.wifi-enable-example > span {
+  font-size: 11px;
+  font-weight: 400;
+}
+.inline-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  margin-left: 5px;
+  color: var(--accent);
+  text-decoration: underline;
+  font-size: inherit;
+}
+.step-footer {
+  border-top: 1px solid var(--border);
+  padding-top: 20px;
+  margin-top: 28px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.step-footer > span {
+  font-size: 10px;
+  color: var(--muted);
+  text-align: center;
+}
+.primary-button, .secondary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 7px;
+  padding: 10px 15px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  border: 1px solid transparent;
+  transition: background .2s, opacity .2s, transform .2s;
+  white-space: nowrap;
+}
+.primary-button {
+  color: var(--accent-text);
+  background: var(--accent);
+}
+.primary-button:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+.secondary-button {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--muted);
+}
+.secondary-button:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.small {
+  padding: 5px 9px;
+  font-size: 11px;
+}
+.text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  padding: 0;
+  color: var(--accent);
+  background: transparent;
+  font-size: 11px;
+}
+.completion-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  flex: 1;
+  padding: 25px 0;
+}
+.completion-icon {
+  width: 75px;
+  height: 75px;
+  display: grid;
+  place-items: center;
+  border-radius: 25px;
+  border: 1px solid var(--accent);
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-size: 34px;
+  margin-bottom: 27px;
+}
+.completion-panel .eyebrow {
+  margin-bottom: 12px;
+}
+.completion-panel > p {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.9;
+}
+.completion-details {
+  width: 100%;
+  max-width: 370px;
+  display: grid;
+  gap: 15px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  margin: 22px 0 27px;
+  background: var(--subtle);
+}
+.completion-details > span {
+  display: flex;
+  justify-content: space-between;
+  gap: 15px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.completion-details strong {
+  color: var(--text);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.completion-panel > .text-button {
+  margin-top: 19px;
+}
+@keyframes content-in {
+  from {
+    opacity: .3;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes download-wait {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(390%);
+  }
+}
+@media (max-width: 1200px) {
+  .setup-container {
+    padding: 24px 28px 20px;
+  }
+  .step-panel {
+    padding: 26px;
+  }
+  .setup-workspace {
+    grid-template-columns: 230px minmax(0, 1fr);
+  }
+  .step-footer > span {
+    display: none;
+  }
+}
+@media (max-height: 820px) and (min-width: 901px) {
+  .setup-hero {
+    min-height: 125px;
+    margin-bottom: 18px;
+  }
+  .robot-visual {
+    height: 125px;
+    width: 185px;
+  }
+  .setup-topbar {
+    height: 56px;
+  }
+  .setup-container {
+    padding-top: 22px;
+  }
+  h1 {
+    font-size: 28px;
+    margin-top: 8px;
+  }
+  .step-panel {
+    min-height: 550px;
+  }
+}
+@media (max-width: 900px) {
+  .setup-topbar {
+    padding: 0 20px;
+  }
+  .topbar-help {
+    display: none;
+  }
+  .setup-container {
+    padding: 23px 18px;
+  }
+  .setup-workspace {
+    grid-template-columns: 192px minmax(0, 1fr);
+  }
+  .step-sidebar {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .step-nav {
+    gap: 8px;
+    padding-left: 7px;
+    padding-right: 7px;
+  }
+  .step-nav-text strong {
+    font-size: 12px;
+  }
+  .step-nav-text small {
+    font-size: 9px;
+  }
+  .step-nav.current::before {
+    left: -11px;
+  }
+  .step-number {
+    width: 26px;
+    height: 28px;
+  }
+  .nav-chevron {
+    display: none;
+  }
+  .step-panel {
+    padding: 23px;
+  }
+  .display-settings {
+    gap: 18px;
+    padding: 20px 15px;
+  }
+  .usb-diagram {
+    gap: 8px;
+    padding: 18px 10px;
+  }
+  .usb-diagram i {
+    width: 12px;
+  }
+  .password-card {
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .automation-items {
+    flex-wrap: wrap;
+  }
+  .automation-items > span {
+    white-space: nowrap;
+  }
+  .robot-visual {
+    width: 180px;
+  }
+}
+@media (max-width: 640px) {
+  .setup-container {
+    padding: 20px 12px;
+  }
+  .setup-hero {
+    min-height: 130px;
+    padding: 0 5px;
+  }
+  .setup-hero h1 {
+    font-size: 24px;
+  }
+  .setup-hero p {
+    font-size: 11px;
+  }
+  .robot-visual {
+    display: none;
+  }
+  .setup-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .step-sidebar {
+    padding: 18px 12px 10px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .step-navigation {
+    grid-template-columns: repeat(9, minmax(0, 1fr));
+    gap: 3px;
+  }
+  .step-nav {
+    justify-content: center;
+    min-width: 0;
+    padding: 6px 0;
+  }
+  .step-number {
+    width: 25px;
+    height: 27px;
+    border-radius: 7px;
+    font-size: 9px;
+  }
+  .step-nav-text, .sidebar-device {
+    display: none;
+  }
+  .step-nav.current::before {
+    display: none;
+  }
+  .progress-heading {
+    margin-bottom: 8px;
+  }
+  .overall-track {
+    margin-bottom: 12px;
+  }
+  .step-panel {
+    min-height: 550px;
+    padding: 23px 18px;
+  }
+  .step-content h2 {
+    font-size: 21px;
+  }
+  .mirror-controls > .primary-button, .mirror-tools {
+    width: 100%;
+  }
+  .mirror-tools label {
+    flex: 1;
+  }
+  .wifi-guide {
+    padding: 16px;
+  }
+  .wifi-network-options > span {
+    padding: 12px 8px;
+  }
+  .display-settings {
+    gap: 18px;
+  }
+  .phone-preview {
+    width: 68px;
+    height: 125px;
+    margin-right: 0;
+  }
+  .phone-screen {
+    padding: 22px 6px;
+  }
+  .phone-screen i {
+    left: 15px;
+  }
+  .target-setting > strong {
+    font-size: 21px;
+  }
+  .release-card {
+    padding: 15px;
+    gap: 10px;
+  }
+  .release-badge {
+    font-size: 9px;
+    padding: 4px 6px;
+  }
+  .completion-panel h2 {
+    font-size: 21px;
+  }
+  .root-summary {
+    padding: 14px;
+  }
+  .root-summary ol {
+    flex-direction: column;
+    gap: 6px;
+  }
+  .root-summary li {
+    padding: 9px 11px;
+  }
+  .root-button {
+    width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+</style>

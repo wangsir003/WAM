@@ -11,6 +11,7 @@ import { promisify } from 'util';
 import { ScreenMirrorManager, ScreenMirrorType } from './screenMirrorStrategy.js';
 import { projectTypeDetector } from './projectTypeDetector.js';
 import { commitGitFiles, readGitChanges } from './gitService.js';
+import { registerRobotSetupIpc } from './robotSetupIpc.mjs';
 import {
   buildScanTargets,
   createTaskLimiter,
@@ -168,6 +169,7 @@ process.on('unhandledRejection', (error) => {
 // ==================== 缓存目录管理 ====================
 // 缓存根目录：使用用户数据目录（打包后 app.getAppPath() 返回的是 app.asar 文件，不能写入）
 const CACHE_ROOT = join(app.getPath('userData'), '.wam-cache');
+registerRobotSetupIpc({ ipcMain, app, getAdbPath: () => existsSync(getBuiltinAdbPath()) ? getBuiltinAdbPath() : 'adb' });
 const CACHE_DIRS = {
   claudeScripts: join(CACHE_ROOT, 'claude-scripts'),
   locks: join(CACHE_ROOT, 'locks'),
@@ -3104,13 +3106,13 @@ ipcMain.handle('get-screen-mirror-type', async () => {
 });
 
 // 使用投屏管理器启动投屏
-ipcMain.handle('start-screen-mirror', async (event, deviceId) => {
+ipcMain.handle('start-screen-mirror', async (event, deviceId, type) => {
   try {
     if (!screenMirrorManager) {
       return { success: false, error: '投屏管理器未初始化' };
     }
 
-    return await screenMirrorManager.start(deviceId);
+    return await screenMirrorManager.start(deviceId, type);
   } catch (error) {
     console.error('启动投屏失败:', error);
     return { success: false, error: error.message };

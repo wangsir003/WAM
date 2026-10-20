@@ -1,0 +1,63 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { join } from 'node:path';
+import { parseRobotDevices, rootRemountReboot, RobotSetupService } from './robotSetupService.mjs';
+
+const execFileAsync = promisify(execFile);
+
+export function registerRobotSetupIpc({ ipcMain, app, getAdbPath }) {
+  const service = new RobotSetupService({ cacheDir: join(app.getPath('userData'), '.wam-cache', 'robot-apks') });
+  let busy = false;
+  const runAdb = (args, timeout = 15_000) => execFileAsync(getAdbPath(), args, {
+    windowsHide: true, timeout, maxBuffer: 4 * 1024 * 1024
+  });
+  const listDevices = async () => parseRobotDevices((await runAdb(['devices', '-l'])).stdout);
+
+  ipcMain.handle('robot-setup-devices', async () => {
+    try { return { success: true, devices: await listDevices() }; }
+    catch (error) { return { success: false, error: `设备检测失败：${error.message}` }; }
+  });
+  ipcMain.handle('robot-setup-version', async () => {
+    try { return { success: true, release: await service.checkLatest() }; }
+    catch (error) { return { success: false, error: error.message }; }
+  });
+  ipcMain.handle('robot-setup-root-device', async (event, deviceId) => {
+    if (busy) return { success: false, error: '另一个设备操作正在进行，请稍后重试' };
+    busy = true;
+    const send = (progress) => {
+      if (!event.sender.isDestroyed()) event.sender.send('robot-setup-root-progress', progress);
+    };
+    try {
+      const readyDevice = (await listDevices()).find((device) => device.id === deviceId && device.state === 'device' && device.usb);
+      if (!readyDevice) throw new Error('请选择已连接并授权 USB 调试的设备，然后重试');
+      const isDeviceReady = async (id) => {
+        try { return (await runAdb(['-s', id, 'get-state'], 5_000)).stdout.trim() === 'device'; }
+        catch { return false; }
+      };
+      return await rootRemountReboot({ deviceId, runAdb, isDeviceReady, onProgress: send });
+    } catch (error) {
+      send({ phase: 'error', message: error.message });
+      return { success: false, error: error.message };
+    } finally { busy = false; }
+  });
+  ipcMain.handle('robot-setup-install', async (event, deviceId) => {
+    if (busy) return { success: false, error: '正在下载或安装，请等待当前任务完成' };
+    busy = true;
+    const send = (progress) => {
+      if (!event.sender.isDestroyed()) event.sender.send('robot-setup-progress', progress);
+    };
+    try {
+      const readyDevice = (await listDevices()).find((device) => device.id === deviceId && device.state === 'device' && device.usb);
+      if (!readyDevice) throw new Error('请选择已连接并授权 USB 调试的设备，然后重试');
+      const prepared = await service.prepare(send);
+      send({ phase: 'installing', message: '正在通过 ADB 安装，请保持 USB 连接…', percent: 100, release: prepared.release });
+      const { stdout, stderr } = await runAdb(['-s', deviceId, 'install', '-r', prepared.apkPath], 10 * 60_000);
+      if (!/\bSuccess\b/.test(stdout)) throw new Error((stdout + stderr).trim() || 'ADB 未返回安装成功');
+      send({ phase: 'success', message: '应用安装成功，可以继续校验自动化配置', percent: 100, release: prepared.release });
+      return { success: true, release: { ...prepared.release, cached: true, cacheDir: service.cacheDir }, deviceId };
+    } catch (error) {
+      send({ phase: 'error', message: error.message, percent: null });
+      return { success: false, error: error.message };
+    } finally { busy = false; }
+  });
+}

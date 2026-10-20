@@ -13,6 +13,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 设备管理
   getAdbDevices: () => ipcRenderer.invoke('get-adb-devices'),
 
+  // 机器人配置向导
+  getRobotSetupDevices: () => ipcRenderer.invoke('robot-setup-devices'),
+  getRobotSetupVersion: () => ipcRenderer.invoke('robot-setup-version'),
+  rootRobotSetupDevice: (deviceId) => ipcRenderer.invoke('robot-setup-root-device', deviceId),
+  onRobotSetupRootProgress: (callback) => {
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on('robot-setup-root-progress', listener);
+    return () => ipcRenderer.removeListener('robot-setup-root-progress', listener);
+  },
+  installRobotApp: (deviceId) => ipcRenderer.invoke('robot-setup-install', deviceId),
+  onRobotSetupProgress: (callback) => {
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on('robot-setup-progress', listener);
+    return () => ipcRenderer.removeListener('robot-setup-progress', listener);
+  },
+
   // 编译与安装
   buildProject: (projectPath) => ipcRenderer.invoke('build-project', projectPath),
   buildRelease: (projectPath) => ipcRenderer.invoke('build-release', projectPath),
@@ -73,7 +89,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 新的投屏管理器 API
   setScreenMirrorType: (type) => ipcRenderer.invoke('set-screen-mirror-type', type),
   getScreenMirrorType: () => ipcRenderer.invoke('get-screen-mirror-type'),
-  startScreenMirror: (deviceId) => ipcRenderer.invoke('start-screen-mirror', deviceId),
+  startScreenMirror: (deviceId, type) => ipcRenderer.invoke('start-screen-mirror', deviceId, type),
   stopScreenMirror: (deviceId) => ipcRenderer.invoke('stop-screen-mirror', deviceId),
   checkScreenMirrorStatus: (deviceId) => ipcRenderer.invoke('check-screen-mirror-status', deviceId),
   checkScreenMirrorAvailable: () => ipcRenderer.invoke('check-screen-mirror-available'),

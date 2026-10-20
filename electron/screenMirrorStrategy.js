@@ -581,8 +581,11 @@ export class ScreenMirrorManager {
   /**
    * 启动投屏
    */
-  async start(deviceId) {
-    return await this.getCurrentStrategy().start(deviceId);
+  async start(deviceId, type = this.currentType) {
+    if (!Object.values(ScreenMirrorType).includes(type)) {
+      return { success: false, error: '未知的投屏工具类型' };
+    }
+    return await this.strategies[type].start(deviceId);
   }
 
   /**

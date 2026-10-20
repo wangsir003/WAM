@@ -5,7 +5,7 @@
       <a-layout-sider
         v-model:collapsed="collapsed"
         :width="300"
-        :collapsed-width="64"
+        :collapsed-width="showRobotSetup ? 0 : 64"
         class="app-sider"
         theme="dark"
         collapsible
@@ -76,32 +76,36 @@
       <!-- 右侧主面板 -->
       <a-layout class="main-layout">
         <a-layout-content class="app-content">
-          <!-- Claude 设置页面（全局，不依赖项目选择） -->
-          <div v-if="showClaudeSettings" class="content-wrapper">
-            <div class="function-area full-width">
-              <ClaudeSettings @backToProjects="showClaudeSettings = false" />
-            </div>
-          </div>
-
-          <!-- ChatGPT 设置页面 -->
-          <div v-else-if="showChatGPTSettings" class="content-wrapper">
-            <div class="function-area full-width">
-              <ChatGPTSettings @backToProjects="showChatGPTSettings = false" />
-            </div>
-          </div>
-
-          <!-- 功能区始终显示 -->
-          <div v-else class="content-wrapper">
-            <div :class="['function-area', { 'full-width': !projectStore.isRunning }]">
-              <ProjectDetail />
-              <DeviceManager />
-              <DevToolbox />
+          <RobotSetup v-if="robotSetupVisited" v-show="showRobotSetup" :active="showRobotSetup" :is-dark="isDark" @close="closeRobotSetup" />
+          <div v-show="!showRobotSetup" class="workspace-content">
+            <!-- Claude 设置页面（全局，不依赖项目选择） -->
+            <div v-if="showClaudeSettings" class="content-wrapper">
+              <div class="function-area full-width">
+                <ClaudeSettings @backToProjects="showClaudeSettings = false" />
+              </div>
             </div>
 
-            <div v-if="projectStore.isRunning" class="log-area">
-              <LogConsole />
+            <!-- ChatGPT 设置页面 -->
+            <div v-else-if="showChatGPTSettings" class="content-wrapper">
+              <div class="function-area full-width">
+                <ChatGPTSettings @backToProjects="showChatGPTSettings = false" />
+              </div>
+            </div>
+
+            <!-- 功能区始终显示 -->
+            <div v-else class="content-wrapper">
+              <div :class="['function-area', { 'full-width': !projectStore.isRunning }]">
+                <ProjectDetail />
+                <DeviceManager />
+                <DevToolbox />
+              </div>
+
+              <div v-if="projectStore.isRunning" class="log-area">
+                <LogConsole />
+              </div>
             </div>
           </div>
+          <RobotSetupLauncher v-if="!showRobotSetup && !showClaudeSettings && !showChatGPTSettings" @open="openRobotSetup" />
         </a-layout-content>
       </a-layout>
     </a-layout>
@@ -109,7 +113,7 @@
 </template>
 
 <script setup>
-import { ref, computed, h } from 'vue';
+import { ref, computed, h, defineAsyncComponent } from 'vue';
 import { message, Empty, theme } from 'ant-design-vue';
 import {
   AndroidOutlined,
@@ -131,13 +135,30 @@ import DevToolbox from '@/components/DevToolbox.vue';
 import LogConsole from '@/components/LogConsole.vue';
 import ClaudeSettings from '@/components/ClaudeSettings.vue';
 import ChatGPTSettings from '@/components/ChatGPTSettings.vue';
+import RobotSetupLauncher from '@/components/RobotSetupLauncher.vue';
 
 const projectStore = useProjectStore();
+const RobotSetup = defineAsyncComponent(() => import('@/components/RobotSetup.vue'));
 const collapsed = ref(false);
 const refreshingDevices = ref(false);
 const isDark = ref(true);
 const showClaudeSettings = ref(false);
 const showChatGPTSettings = ref(false);
+const showRobotSetup = ref(false);
+const robotSetupVisited = ref(false);
+let collapsedBeforeRobotSetup = false;
+
+function openRobotSetup() {
+  collapsedBeforeRobotSetup = collapsed.value;
+  collapsed.value = true;
+  robotSetupVisited.value = true;
+  showRobotSetup.value = true;
+}
+
+function closeRobotSetup() {
+  showRobotSetup.value = false;
+  collapsed.value = collapsedBeforeRobotSetup;
+}
 
 // 主题配置
 const themeConfig = computed(() => ({
@@ -400,6 +421,8 @@ refreshDevices();
   overflow: hidden;
   height: 100vh;
 }
+
+.workspace-content { height: 100%; }
 
 .empty-state {
   display: flex;
