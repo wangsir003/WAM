@@ -8,31 +8,6 @@
 
     <div ref="scrollPane" class="setup-scroll">
       <div class="setup-container">
-        <div class="setup-hero">
-          <div>
-            <div class="eyebrow"><span /> ROBOT SETUP GUIDE</div>
-            <h1>配置机器人<span>。</span></h1>
-            <p>完成设备准备、应用安装与配置核对。</p>
-          </div>
-          <div class="robot-visual" aria-hidden="true">
-            <svg viewBox="0 0 230 170" fill="none">
-              <ellipse cx="120" cy="146" rx="67" ry="12" fill="currentColor" opacity=".05" />
-              <circle cx="120" cy="82" r="69" stroke="currentColor" opacity=".08" />
-              <circle cx="120" cy="82" r="54" stroke="currentColor" stroke-dasharray="3 8" opacity=".18" />
-              <path d="M120 36V23" stroke="currentColor" stroke-width="3" /><circle cx="120" cy="20" r="5" fill="currentColor" />
-              <rect x="76" y="40" width="88" height="76" rx="26" fill="currentColor" opacity=".12" />
-              <rect x="76" y="40" width="88" height="76" rx="26" stroke="currentColor" stroke-width="2" opacity=".7" />
-              <rect x="87" y="55" width="66" height="37" rx="14" fill="currentColor" opacity=".13" />
-              <path d="M99 75c0-7 9-7 9 0m24 0c0-7 9-7 9 0" stroke="currentColor" stroke-width="4" stroke-linecap="round" />
-              <path d="M111 101h18m-60-36v23m102-23v23" stroke="currentColor" stroke-width="4" stroke-linecap="round" opacity=".7" />
-              <path d="M100 124h40m-32 8h24" stroke="currentColor" stroke-width="4" stroke-linecap="round" opacity=".3" />
-              <circle cx="180" cy="44" r="14" fill="currentColor" opacity=".15" /><path d="m174 44 4 4 8-8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-              <path d="M46 70h10m-5-5v10m130 44h8m-4-4v8" stroke="currentColor" stroke-width="2" opacity=".5" />
-              <circle cx="53" cy="117" r="3" fill="currentColor" opacity=".4" />
-            </svg>
-          </div>
-        </div>
-
         <div class="setup-workspace">
           <aside class="step-sidebar">
             <div class="progress-heading"><span>配置进度</span><strong>{{ completed.length }} <small>/ {{ steps.length }}</small></strong></div>
@@ -71,7 +46,6 @@
                 </template>
 
                 <template v-else-if="current === 1">
-                  <div class="notice amber"><WarningOutlined /><div><strong>部分设备需恢复出厂才能投屏</strong><p>将清除全部数据，请先备份。</p></div></div>
                   <div class="instruction-block"><div class="instruction-label"><span>01</span> 在机器人 Android 端打开</div><div class="settings-path"><span>设置</span><RightOutlined /><span>系统</span><RightOutlined /><span>重置选项</span></div><div class="setting-row"><span>清除所有数据（恢复出厂设置）</span><RightOutlined /></div></div>
                   <div class="instruction-block"><div class="instruction-label"><span>02</span> 确认恢复，等待重启进入系统</div></div>
                   <label class="confirmation-check"><input v-model="checks.reset" type="checkbox" /><span>设备已恢复出厂设置，并已完成重启</span></label>
@@ -84,13 +58,21 @@
                 </template>
 
                 <template v-else-if="current === 3">
-                  <div class="display-settings"><div class="phone-preview" aria-hidden="true"><div class="phone-screen"><span /><span /><span /><i /></div><span class="rotation-mark">↻ 90°</span></div><div class="display-settings-copy"><div class="instruction-label">设置 → 更多设置</div><div class="target-setting"><span>主屏旋转</span><strong>90<small>°</small></strong></div><div class="target-setting"><span>显示密度</span><strong>160<small> dpi</small></strong></div></div></div>
+                  <div class="display-settings"><div class="phone-preview" aria-hidden="true"><div class="phone-screen"><span /><span /><span /><i /></div><span class="rotation-mark">↻ 90°</span></div><div class="display-settings-copy"><div class="instruction-label">设置 → 更多设置</div><div class="target-setting"><span>主屏旋转</span><strong>90<small>°</small></strong></div><div class="target-setting"><span>显示密度</span><strong>160<small> dpi</small></strong></div><div class="otg-setting-example" role="img" aria-label="OTG Host 开关关闭"><span><strong>OTG Host</strong><small>关闭</small></span><i aria-hidden="true" /></div></div></div>
+                  <aside class="otg-restart-alert" role="note">
+                    <div class="otg-restart-copy"><WarningOutlined /><strong>关闭 OTG Host 后需重启安卓板</strong></div>
+                    <p>从屏幕顶部向下滑两次，点击图中的电源图标，再选择重启。</p>
+                    <img :src="otgRestartImage" alt="下拉两次状态栏后，点击圈出的电源图标重启安卓板" />
+                  </aside>
                   <p class="inline-hint">调整后，确认屏幕为竖屏且内容完整。</p>
-                  <label class="confirmation-check"><input v-model="checks.display" type="checkbox" /><span>已确认主屏旋转为 90°，显示密度为 160</span></label>
+                  <label class="confirmation-check"><input v-model="checks.display" type="checkbox" /><span>已确认旋转 90°、密度 160，且 OTG Host 已关闭</span></label>
                 </template>
 
                 <template v-else-if="current === 4">
-                  <div class="usb-diagram"><span><DesktopOutlined />电脑</span><div><i /><span>USB 公对公调试线</span><i /></div><span><AndroidOutlined />机器人 Android 端</span></div>
+                  <div class="usb-connection-layout">
+                    <div class="usb-diagram"><span><DesktopOutlined />电脑</span><div><i /><span>USB 公对公调试线</span><i /></div><span><AndroidOutlined />机器人 Android 端</span></div>
+                    <figure class="usb-port-figure"><img :src="usbPortImage" alt="安卓版 Android 12 USB 调试接口位置" /><figcaption>连接标记为“安卓 12”的 USB 接口</figcaption></figure>
+                  </div>
                   <p class="body-copy">弹出 USB 调试授权时，选择<strong>允许</strong>。</p>
                   <div class="device-section-heading"><strong>USB 设备 <span>{{ usbDevices.length }}</span></strong><button class="secondary-button small" :disabled="refreshing || operationBusy" @click="refreshDevices"><ReloadOutlined :spin="refreshing" /> {{ refreshing ? '检测中' : '刷新设备' }}</button></div>
                   <div v-if="deviceError" class="notice error" role="alert"><InfoCircleOutlined /><p>{{ deviceError }}</p></div>
@@ -185,6 +167,8 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { message } from 'ant-design-vue';
 import screenConnectionImage from '@/assets/robot-screen-connection.png';
+import usbPortImage from '@/assets/usb-android-port.png';
+import otgRestartImage from '@/assets/otg-restart-shortcut.png';
 import {
   AndroidOutlined, ArrowLeftOutlined, ArrowRightOutlined, BranchesOutlined, CheckCircleFilled,
   CheckOutlined, CloudDownloadOutlined, CopyOutlined, DesktopOutlined, DownloadOutlined,
@@ -199,7 +183,7 @@ const steps = [
   { title: '连接屏幕', caption: '按图连接屏幕线', heading: '连接屏幕', category: '硬件连接', icon: DesktopOutlined },
   { title: '恢复出厂设置', caption: '重置设备', heading: '恢复出厂设置', category: '设备准备', icon: SettingOutlined },
   { title: '开启开发者模式', caption: 'USB 调试 · 日志 8M', heading: '开启开发者模式', category: '系统设置', icon: SettingOutlined },
-  { title: '调整屏幕显示', caption: '旋转 90° · 密度 160', heading: '调整屏幕显示', category: '显示设置', icon: DesktopOutlined },
+  { title: '基本参数设置', caption: '旋转 · 密度 · OTG Host', heading: '基本参数设置', category: '基本设置', icon: DesktopOutlined },
   { title: '连接 USB 调试', caption: '连接设备 · USB 投屏', heading: '连接 USB 调试与投屏', category: '设备连接', icon: UsbOutlined },
   { title: 'ROOT 设备', caption: 'root · remount · reboot', heading: 'ROOT 设备并重启', category: '系统操作', icon: SettingOutlined },
   { title: '安装机器人应用', caption: '检查更新并安装', heading: '安装机器人应用', category: '应用安装', icon: DownloadOutlined },
@@ -479,15 +463,7 @@ button {
 .setup-container {
   max-width: 1240px;
   margin: 0 auto;
-  padding: 30px 44px 20px;
-}
-.setup-hero {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 18px;
-  padding: 0 8px;
-  min-height: 130px;
+  padding: 18px 44px 20px;
 }
 .eyebrow {
   color: var(--accent);
@@ -497,34 +473,6 @@ button {
   align-items: center;
   gap: 8px;
   font-weight: 600;
-}
-h1 {
-  color: var(--text);
-  font-size: 32px;
-  font-weight: 650;
-  margin: 8px 0 8px;
-  letter-spacing: 1px;
-  line-height: 1.3;
-}
-h1 > span {
-  color: var(--accent);
-}
-.setup-hero p {
-  font-size: 13px;
-  color: var(--muted);
-  margin: 0;
-  line-height: 1.8;
-}
-.robot-visual {
-  color: var(--accent);
-  width: 195px;
-  height: 135px;
-  margin-right: 10px;
-  flex-shrink: 0;
-}
-.robot-visual svg {
-  width: 100%;
-  height: 100%;
 }
 .setup-workspace {
   display: grid;
@@ -1065,6 +1013,91 @@ h1 > span {
 .target-setting > strong > small {
   font-size: 12px;
 }
+.otg-setting-example {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin-top: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-raised);
+}
+.otg-setting-example > span {
+  display: grid;
+  gap: 3px;
+}
+.otg-setting-example strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+.otg-setting-example small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.otg-setting-example > i {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: #7c8588;
+}
+.otg-setting-example > i::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #f4f6f6;
+}
+.otg-restart-alert {
+  margin-top: 15px;
+  padding: 14px 15px 11px;
+  border: 1px solid #e36f683d;
+  border-left: 3px solid #e36f68;
+  border-radius: 7px;
+  background: #e36f680d;
+}
+.otg-restart-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #e77b74;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.otg-restart-copy > .anticon {
+  flex-shrink: 0;
+  font-size: 15px;
+}
+.otg-restart-alert > p {
+  margin: 6px 0 10px 23px;
+  color: #db9893;
+  font-size: 11px;
+  line-height: 1.7;
+}
+.otg-restart-alert > img {
+  display: block;
+  width: 100%;
+  max-height: 105px;
+  object-fit: contain;
+  border: 1px solid #e36f6830;
+  border-radius: 5px;
+  background: #11191e;
+}
+.usb-connection-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 12px;
+  margin-bottom: 17px;
+}
 .usb-diagram {
   display: flex;
   align-items: center;
@@ -1074,7 +1107,9 @@ h1 > span {
   border: 1px solid var(--border);
   border-radius: 11px;
   gap: 20px;
-  margin-bottom: 17px;
+  min-width: 0;
+  min-height: 118px;
+  margin-bottom: 0;
 }
 .usb-diagram > span {
   display: grid;
@@ -1102,6 +1137,30 @@ h1 > span {
   height: 1px;
   border-top: 1px dashed var(--accent);
   opacity: .5;
+}
+.usb-port-figure {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  overflow: hidden;
+  margin: 0;
+  padding: 8px 10px 6px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: #f4f5f5;
+}
+.usb-port-figure img {
+  display: block;
+  width: 100%;
+  height: 78px;
+  object-fit: contain;
+}
+.usb-port-figure figcaption {
+  margin-top: 3px;
+  color: #4d5557;
+  font-size: 10px;
+  text-align: center;
 }
 .device-section-heading {
   display: flex;
@@ -1810,24 +1869,6 @@ h1 > span {
   }
 }
 @media (max-height: 820px) and (min-width: 901px) {
-  .setup-hero {
-    min-height: 125px;
-    margin-bottom: 18px;
-  }
-  .robot-visual {
-    height: 125px;
-    width: 185px;
-  }
-  .setup-topbar {
-    height: 56px;
-  }
-  .setup-container {
-    padding-top: 22px;
-  }
-  h1 {
-    font-size: 28px;
-    margin-top: 8px;
-  }
   .step-panel {
     min-height: 550px;
   }
@@ -1894,26 +1935,10 @@ h1 > span {
   .automation-items > span {
     white-space: nowrap;
   }
-  .robot-visual {
-    width: 180px;
-  }
 }
 @media (max-width: 640px) {
   .setup-container {
     padding: 20px 12px;
-  }
-  .setup-hero {
-    min-height: 130px;
-    padding: 0 5px;
-  }
-  .setup-hero h1 {
-    font-size: 24px;
-  }
-  .setup-hero p {
-    font-size: 11px;
-  }
-  .robot-visual {
-    display: none;
   }
   .setup-workspace {
     grid-template-columns: minmax(0, 1fr);
@@ -1971,6 +1996,16 @@ h1 > span {
   }
   .display-settings {
     gap: 18px;
+  }
+  .usb-connection-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .usb-diagram {
+    min-height: 100px;
+  }
+  .usb-port-figure img {
+    height: 94px;
   }
   .phone-preview {
     width: 68px;
