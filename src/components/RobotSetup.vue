@@ -12,7 +12,7 @@
           <aside class="step-sidebar">
             <div class="progress-heading"><span>配置进度</span><strong>{{ completed.length }} <small>/ {{ steps.length }}</small></strong></div>
             <div class="overall-track"><span :style="{ width: `${completed.length / steps.length * 100}%` }" /></div>
-            <nav class="step-navigation" aria-label="配置步骤">
+            <nav class="step-navigation" :style="{ '--step-count': steps.length }" aria-label="配置步骤">
               <button v-for="(step, index) in steps" :key="step.title" class="step-nav" :class="{ current: current === index && !finished, done: completed.includes(index) }" :disabled="operationBusy" :aria-label="`第 ${index + 1} 步：${step.title}`" :aria-current="current === index ? 'step' : undefined" @click="goToStep(index)">
                 <span class="step-number"><CheckOutlined v-if="completed.includes(index)" /><span v-else>{{ String(index + 1).padStart(2, '0') }}</span></span>
                 <span class="step-nav-text"><strong>{{ step.title }}</strong><small>{{ step.caption }}</small></span>
@@ -26,7 +26,7 @@
             <div v-if="finished" class="completion-panel">
               <div class="completion-icon"><CheckOutlined /></div>
               <div class="eyebrow">ALL SET</div><h2>准备完成，开始工作吧</h2>
-              <p>设备准备、应用安装、自动化配置与 WiFi 调试已全部确认。</p>
+              <p>设备配置已完成，并已确认登记到运维平台。</p>
               <div class="completion-details"><span>已完成步骤<strong>{{ steps.length }} / {{ steps.length }}</strong></span><span>已安装版本<strong>{{ installedVersion || '已确认' }}</strong></span><span>目标设备<strong>{{ selectedDevice || '—' }}</strong></span></div>
               <button class="primary-button" @click="$emit('close')">返回工作台 <ArrowRightOutlined /></button>
               <button class="text-button" @click="finished = false; current = steps.length - 1">返回检查配置</button>
@@ -150,7 +150,22 @@
                   </div>
                   <p class="inline-hint">IP 与路由表规划一致；点击开启后，确认页面显示已开启。</p>
                   <label class="confirmation-check"><input v-model="checks.wifi" type="checkbox" /><span>已选中以太网，并确认 WiFi 调试已开启</span></label>
-                  <p v-if="checks.wifi && !previousStepsComplete" class="inline-hint">请先完成前 {{ steps.length - 1 }} 步，再完成配置。</p>
+                </template>
+
+                <template v-else-if="current === 9">
+                  <div class="registration-platform">
+                    <div class="registration-platform-heading"><span class="registration-platform-icon"><BranchesOutlined /></span><div><strong>运维平台</strong><span class="registration-environment">测试环境</span><p>http://192.168.4.241:16090/</p></div></div>
+                    <button class="primary-button" :disabled="openingRegistration" @click="openRegistration"><LoadingOutlined v-if="openingRegistration" /><ExportOutlined v-else />{{ openingRegistration ? '正在打开…' : '去登记' }}</button>
+                  </div>
+                  <p class="inline-hint">暂用测试环境，点击「去登记」将在系统默认浏览器中打开。</p>
+                  <p v-if="registrationError" class="registration-error" role="alert"><InfoCircleOutlined />{{ registrationError }}</p>
+                  <div class="instruction-block">
+                    <div class="instruction-label"><span>01</span> 登录后，按以下菜单进入</div>
+                    <div class="settings-path registration-path"><span>运维平台</span><RightOutlined /><span>资产管理</span><RightOutlined /><span>资产台账</span><RightOutlined /><span>新增资产</span></div>
+                  </div>
+                  <div class="instruction-block"><div class="instruction-label"><span>02</span> 填写当前设备资料并保存</div></div>
+                  <label class="confirmation-check"><input v-model="checks.registration" type="checkbox" /><span>已在运维平台完成当前设备的资产登记</span></label>
+                  <p v-if="checks.registration && !previousStepsComplete" class="inline-hint">请先完成前 {{ steps.length - 1 }} 步，再完成配置。</p>
                 </template>
               </div>
 
@@ -188,12 +203,15 @@ const steps = [
   { title: 'ROOT 设备', caption: 'root · remount · reboot', heading: 'ROOT 设备并重启', category: '系统操作', icon: SettingOutlined },
   { title: '安装机器人应用', caption: '检查更新并安装', heading: '安装机器人应用', category: '应用安装', icon: DownloadOutlined },
   { title: '校验自动化配置', caption: '核对路由表规划', heading: '核对自动化配置', category: '配置校验', icon: SafetyCertificateOutlined },
-  { title: '开启 WiFi 调试', caption: '选中以太网后开启', heading: '开启 WiFi 调试', category: '网络调试', icon: WifiOutlined }
+  { title: '开启 WiFi 调试', caption: '选中以太网后开启', heading: '开启 WiFi 调试', category: '网络调试', icon: WifiOutlined },
+  { title: '登记设备', caption: '运维平台 · 资产台账', heading: '登记设备', category: '资产登记', icon: BranchesOutlined }
 ];
 const current = ref(0);
 const completed = ref([]);
 const finished = ref(false);
-const checks = reactive({ screen: false, reset: false, developer: false, display: false, automation: false, wifi: false });
+const checks = reactive({ screen: false, reset: false, developer: false, display: false, automation: false, wifi: false, registration: false });
+const openingRegistration = ref(false);
+const registrationError = ref('');
 const devices = ref([]);
 const refreshing = ref(false);
 const deviceError = ref('');
@@ -225,8 +243,8 @@ let removeProgressListener;
 let removeRootProgressListener;
 const phaseLabel = computed(() => ({ checking: '正在检查更新…', verifying: '正在校验缓存…', downloading: '正在下载安装包…', ready: '正在准备安装…', installing: '正在安装应用…' })[progress.value.phase] || '正在处理…');
 const previousStepsComplete = computed(() => steps.slice(0, -1).every((_, index) => completed.value.includes(index)));
-const canContinue = computed(() => [checks.screen, checks.reset, checks.developer, checks.display, !!selectedReadyDevice.value, !!rootCompletedForDevice.value, !!installedForDevice.value, checks.automation, checks.wifi && previousStepsComplete.value][current.value]);
-const nextLabel = computed(() => ['屏幕已连接，继续', '已重启，继续', '已设置，继续', '已调整，继续', '设备已就绪，继续', '已 ROOT 并重启，继续', '安装完成，继续', '已核对，继续', '完成配置'][current.value]);
+const canContinue = computed(() => [checks.screen, checks.reset, checks.developer, checks.display, !!selectedReadyDevice.value, !!rootCompletedForDevice.value, !!installedForDevice.value, checks.automation, checks.wifi, checks.registration && previousStepsComplete.value][current.value]);
+const nextLabel = computed(() => ['屏幕已连接，继续', '已重启，继续', '已设置，继续', '已调整，继续', '设备已就绪，继续', '已 ROOT 并重启，继续', '安装完成，继续', '已核对，继续', '已开启，去登记', '完成配置'][current.value]);
 
 function goToStep(index) { if (operationBusy.value || index < 0 || index >= steps.length) return; finished.value = false; current.value = index; }
 function completeStep() {
@@ -327,6 +345,17 @@ async function copyPassword() {
   try { await navigator.clipboard.writeText('robot123'); copied.value = true; clearTimeout(copyTimer); copyTimer = setTimeout(() => { copied.value = false; }, 2000); }
   catch { message.info('配置入口密码：robot123'); }
 }
+async function openRegistration() {
+  if (openingRegistration.value) return;
+  openingRegistration.value = true;
+  registrationError.value = '';
+  try {
+    if (!window.electronAPI?.openRobotRegistration) throw new Error('请在 WAM 桌面应用中打开登记平台');
+    const result = await window.electronAPI.openRobotRegistration();
+    if (!result.success) throw new Error(result.error || '浏览器打开失败，请重试');
+  } catch (error) { registrationError.value = error.message; }
+  finally { openingRegistration.value = false; }
+}
 watch(current, (index) => {
   scrollPane.value?.scrollTo({ top: 0 });
   if ([4, 5, 6].includes(index)) refreshDevices();
@@ -334,13 +363,19 @@ watch(current, (index) => {
 });
 watch(() => props.active, (active) => { if (active) { refreshDevices(); loadMirrorType(); } });
 watch(mirrorType, () => { mirrorFeedback.value = null; });
+watch(() => checks.registration, (registered) => {
+  if (!registered) {
+    completed.value = completed.value.filter(index => index !== steps.length - 1);
+    finished.value = false;
+  }
+});
 watch(selectedDevice, (value, previous) => {
   mirrorFeedback.value = null;
   if (previous && value !== previous) {
     completed.value = completed.value.filter(index => index < 4);
     rootDevice.value = '';
     rootProgress.value = null;
-    installedDevice.value = ''; installedVersion.value = ''; checks.automation = false; checks.wifi = false;
+    installedDevice.value = ''; installedVersion.value = ''; checks.automation = false; checks.wifi = false; checks.registration = false;
     progress.value = { phase: 'idle', percent: null, message: '' }; finished.value = false;
   }
 });
@@ -768,6 +803,71 @@ button {
 .settings-path > span:last-child {
   color: var(--accent);
   font-weight: 600;
+}
+.registration-platform {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 18px;
+  margin: 22px 0 10px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--subtle);
+}
+.registration-platform-heading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 12px;
+}
+.registration-platform-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-size: 21px;
+}
+.registration-platform-heading strong {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+.registration-environment {
+  display: inline-block;
+  margin-left: 9px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #d9ac5d14;
+  color: #b98c36;
+  font-size: 10px;
+  vertical-align: middle;
+}
+.registration-platform-heading p {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.registration-path {
+  gap: 10px;
+  line-height: 1.8;
+}
+.registration-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  color: #da8c86;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.registration-error .anticon {
+  margin-top: 4px;
 }
 .setting-row {
   display: flex;
@@ -1949,7 +2049,7 @@ button {
     border-bottom: 1px solid var(--border);
   }
   .step-navigation {
-    grid-template-columns: repeat(9, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--step-count), minmax(0, 1fr));
     gap: 3px;
   }
   .step-nav {
@@ -1958,7 +2058,7 @@ button {
     padding: 6px 0;
   }
   .step-number {
-    width: 25px;
+    width: 23px;
     height: 27px;
     border-radius: 7px;
     font-size: 9px;
@@ -2043,6 +2143,12 @@ button {
     padding: 9px 11px;
   }
   .root-button {
+    width: 100%;
+  }
+  .registration-platform {
+    padding: 15px;
+  }
+  .registration-platform > .primary-button {
     width: 100%;
   }
 }

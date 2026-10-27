@@ -5,7 +5,7 @@ import { parseRobotDevices, rootRemountReboot, RobotSetupService } from './robot
 
 const execFileAsync = promisify(execFile);
 
-export function registerRobotSetupIpc({ ipcMain, app, getAdbPath }) {
+export function registerRobotSetupIpc({ ipcMain, app, getAdbPath, openExternal }) {
   const service = new RobotSetupService({ cacheDir: join(app.getPath('userData'), '.wam-cache', 'robot-apks') });
   let busy = false;
   const runAdb = (args, timeout = 15_000) => execFileAsync(getAdbPath(), args, {
@@ -13,6 +13,14 @@ export function registerRobotSetupIpc({ ipcMain, app, getAdbPath }) {
   });
   const listDevices = async () => parseRobotDevices((await runAdb(['devices', '-l'])).stdout);
 
+  ipcMain.handle('robot-setup-open-registration', async () => {
+    try {
+      await openExternal('http://192.168.4.241:16090/');
+      return { success: true };
+    } catch {
+      return { success: false, error: '无法打开系统浏览器，请重试或手动访问 http://192.168.4.241:16090/' };
+    }
+  });
   ipcMain.handle('robot-setup-devices', async () => {
     try { return { success: true, devices: await listDevices() }; }
     catch (error) { return { success: false, error: `设备检测失败：${error.message}` }; }

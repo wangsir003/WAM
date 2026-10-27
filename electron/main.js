@@ -169,7 +169,7 @@ process.on('unhandledRejection', (error) => {
 // ==================== 缓存目录管理 ====================
 // 缓存根目录：使用用户数据目录（打包后 app.getAppPath() 返回的是 app.asar 文件，不能写入）
 const CACHE_ROOT = join(app.getPath('userData'), '.wam-cache');
-registerRobotSetupIpc({ ipcMain, app, getAdbPath: () => existsSync(getBuiltinAdbPath()) ? getBuiltinAdbPath() : 'adb' });
+registerRobotSetupIpc({ ipcMain, app, getAdbPath: () => existsSync(getBuiltinAdbPath()) ? getBuiltinAdbPath() : 'adb', openExternal: (url) => shell.openExternal(url) });
 const CACHE_DIRS = {
   claudeScripts: join(CACHE_ROOT, 'claude-scripts'),
   locks: join(CACHE_ROOT, 'locks'),

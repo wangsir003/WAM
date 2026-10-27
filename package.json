@@ -10,7 +10,7 @@
     "test": "node --test src/utils/classSearchEngine.test.mjs",
     "test:type": "node --test src/utils/projectTypeDetector.test.mjs",
     "test:git": "node --test electron/gitService.test.mjs",
-    "test:robot-setup": "node --test electron/robotSetupService.test.mjs",
+    "test:robot-setup": "node --test electron/robotSetupService.test.mjs electron/robotSetupIpc.test.mjs",
     "test:all": "node --test src/utils/**/*.test.mjs",
     "preview": "vite preview",
     "setup-adb": "node setup-adb.js",

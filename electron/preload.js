@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAdbDevices: () => ipcRenderer.invoke('get-adb-devices'),
 
   // 机器人配置向导
+  openRobotRegistration: () => ipcRenderer.invoke('robot-setup-open-registration'),
   getRobotSetupDevices: () => ipcRenderer.invoke('robot-setup-devices'),
   getRobotSetupVersion: () => ipcRenderer.invoke('robot-setup-version'),
   rootRobotSetupDevice: (deviceId) => ipcRenderer.invoke('robot-setup-root-device', deviceId),
