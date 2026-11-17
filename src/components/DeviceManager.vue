@@ -35,6 +35,77 @@
       <div class="wifi-connect-compact">
         <WifiOutlined style="font-size: 14px; color: #1890ff;" />
 
+        <!-- 序号选择器 -->
+        <div class="branch-selector-wrapper">
+          <a-popover
+            v-model:open="branchSelectorVisible"
+            trigger="click"
+            placement="bottomLeft"
+            overlayClassName="branch-selector-popover"
+          >
+            <template #content>
+              <div class="branch-selector-panel">
+                <div class="branch-panel-header">
+                  <NumberOutlined style="color: #1890ff; font-size: 16px;" />
+                  <span>选择机器人序号</span>
+                </div>
+
+                <div class="branch-input-section">
+                  <a-input
+                    v-model:value="branchNumber"
+                    type="number"
+                    placeholder="输入序号 0-999"
+                    size="small"
+                    style="width: 100%;"
+                    @pressEnter="selectBranch(branchNumber)"
+                  >
+                    <template #suffix>
+                      <a-button
+                        v-if="branchNumber !== ''"
+                        type="link"
+                        size="small"
+                        @click="selectBranch(branchNumber)"
+                      >
+                        填充
+                      </a-button>
+                    </template>
+                  </a-input>
+                </div>
+
+                <a-divider style="margin: 8px 0;">快速选择</a-divider>
+
+                <div class="branch-quick-buttons">
+                  <a-button
+                    v-for="n in 20"
+                    :key="n-1"
+                    size="small"
+                    :type="branchNumber == (n-1) ? 'primary' : 'default'"
+                    @click="selectBranch(n-1)"
+                  >
+                    {{ n-1 }}
+                  </a-button>
+                </div>
+
+                <div v-if="androidIpFromBranch" class="branch-result-preview">
+                  <a-tag color="success">
+                    序号 {{ branchNumber }} → {{ androidIpFromBranch }}
+                  </a-tag>
+                </div>
+              </div>
+            </template>
+
+            <a-badge :count="branchNumber !== '' ? branchNumber : 0" :show-zero="false">
+              <a-button
+                size="small"
+                :type="branchNumber !== '' ? 'primary' : 'default'"
+                :icon="h(NumberOutlined)"
+              >
+                {{ branchNumber !== '' ? `序号 ${branchNumber}` : '选择序号' }}
+              </a-button>
+            </a-badge>
+          </a-popover>
+        </div>
+
         <!-- 扫描按钮 -->
         <a-button
           type="primary"
@@ -147,6 +218,77 @@
       <!-- 紧凑的ADB无线连接区域 -->
       <div class="wifi-connect-compact">
         <WifiOutlined style="font-size: 14px; color: #1890ff;" />
+
+        <!-- 序号选择器 -->
+        <div class="branch-selector-wrapper">
+          <a-popover
+            v-model:open="branchSelectorVisible"
+            trigger="click"
+            placement="bottomLeft"
+            overlayClassName="branch-selector-popover"
+          >
+            <template #content>
+              <div class="branch-selector-panel">
+                <div class="branch-panel-header">
+                  <NumberOutlined style="color: #1890ff; font-size: 16px;" />
+                  <span>选择机器人序号</span>
+                </div>
+
+                <div class="branch-input-section">
+                  <a-input
+                    v-model:value="branchNumber"
+                    type="number"
+                    placeholder="输入序号 0-999"
+                    size="small"
+                    style="width: 100%;"
+                    @pressEnter="selectBranch(branchNumber)"
+                  >
+                    <template #suffix>
+                      <a-button
+                        v-if="branchNumber !== ''"
+                        type="link"
+                        size="small"
+                        @click="selectBranch(branchNumber)"
+                      >
+                        填充
+                      </a-button>
+                    </template>
+                  </a-input>
+                </div>
+
+                <a-divider style="margin: 8px 0;">快速选择</a-divider>
+
+                <div class="branch-quick-buttons">
+                  <a-button
+                    v-for="n in 20"
+                    :key="n-1"
+                    size="small"
+                    :type="branchNumber == (n-1) ? 'primary' : 'default'"
+                    @click="selectBranch(n-1)"
+                  >
+                    {{ n-1 }}
+                  </a-button>
+                </div>
+
+                <div v-if="androidIpFromBranch" class="branch-result-preview">
+                  <a-tag color="success">
+                    序号 {{ branchNumber }} → {{ androidIpFromBranch }}
+                  </a-tag>
+                </div>
+              </div>
+            </template>
+
+            <a-badge :count="branchNumber !== '' ? branchNumber : 0" :show-zero="false">
+              <a-button
+                size="small"
+                :type="branchNumber !== '' ? 'primary' : 'default'"
+                :icon="h(NumberOutlined)"
+              >
+                {{ branchNumber !== '' ? `序号 ${branchNumber}` : '选择序号' }}
+              </a-button>
+            </a-badge>
+          </a-popover>
+        </div>
 
         <!-- 扫描按钮 -->
         <a-button
@@ -462,9 +604,11 @@ import {
   FileTextOutlined,
   EditOutlined,
   DisconnectOutlined,
-  ScanOutlined
+  ScanOutlined,
+  NumberOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
+import routingTableData from '@/assets/routing-table.json';
 
 const projectStore = useProjectStore();
 const refreshing = ref(false);
@@ -487,6 +631,48 @@ const disconnecting = ref(false);
 const disconnectingDevices = reactive({});
 const scanning = ref(false);
 const scannedDevices = ref([]);
+
+// 序号与IP映射相关
+const routingTable = routingTableData;
+const branchNumber = ref('');
+const branchSelectorVisible = ref(false);
+const androidIpFromBranch = computed(() => {
+  if (branchNumber.value === '') return '';
+  const branch = routingTable.find(item => item.branchNumber === parseInt(branchNumber.value));
+  return branch ? branch.androidIp : '';
+});
+
+// 选择序号后自动填充IP
+function selectBranch(number) {
+  branchNumber.value = number;
+  const branch = routingTable.find(item => item.branchNumber === parseInt(number));
+  if (branch) {
+    const ipParts = branch.androidIp.split('.');
+    if (ipParts.length === 4) {
+      ip1.value = ipParts[0];
+      ip2.value = ipParts[1];
+      ip3.value = ipParts[2];
+      ip4.value = ipParts[3];
+      message.success(`已填充序号 ${number} 的IP地址：${branch.androidIp}`);
+      branchSelectorVisible.value = false;
+    }
+  } else {
+    message.warning(`未找到序号 ${number} 对应的IP地址`);
+  }
+}
+
+// 从IP逆推序号
+function detectBranchFromIp() {
+  if (ip1.value && ip2.value && ip3.value && ip4.value) {
+    const fullIp = `${ip1.value}.${ip2.value}.${ip3.value}.${ip4.value}`;
+    const branch = routingTable.find(item => item.androidIp === fullIp);
+    if (branch) {
+      branchNumber.value = branch.branchNumber;
+    } else {
+      branchNumber.value = '';
+    }
+  }
+}
 
 function addScannedDevice(device) {
   if (!device?.address || scannedDevices.value.some((item) => item.address === device.address)) return;
@@ -693,6 +879,9 @@ function handleIpInput(event, position) {
   if (numValue.length === 3 || parseInt(numValue) >= 100) {
     focusNextInput(position);
   }
+
+  // 尝试从IP逆推序号
+  detectBranchFromIp();
 }
 
 // 处理IP输入框的键盘事件
@@ -1274,6 +1463,60 @@ async function handleWifiScrcpy(deviceId) {
   font-size: 12px;
   color: rgba(255, 255, 255, 0.45);
   margin-left: auto;
+}
+
+/* 序号选择器样式 */
+.branch-selector-wrapper {
+  display: flex;
+  align-items: center;
+}
+
+.branch-selector-panel {
+  width: 320px;
+  padding: 12px;
+  background: rgba(0, 0, 0, 0.85);
+  border-radius: 8px;
+}
+
+.branch-panel-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-weight: 600;
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.branch-input-section {
+  margin-bottom: 8px;
+}
+
+.branch-quick-buttons {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.branch-quick-buttons .ant-btn {
+  padding: 4px 8px;
+  font-size: 12px;
+  height: auto;
+  min-width: 48px;
+}
+
+.branch-result-preview {
+  margin-top: 12px;
+  padding: 8px;
+  background: rgba(24, 144, 255, 0.08);
+  border-radius: 6px;
+  text-align: center;
+}
+
+.branch-result-preview .ant-tag {
+  font-family: 'Consolas', 'Monaco', monospace;
+  font-size: 12px;
 }
 
 :global(.ant-theme-dark) .wifi-connect-compact {
