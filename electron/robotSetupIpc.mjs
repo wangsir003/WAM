@@ -5,10 +5,10 @@ import { parseRobotDevices, rootRemountReboot, RobotSetupService } from './robot
 
 const execFileAsync = promisify(execFile);
 
-export function registerRobotSetupIpc({ ipcMain, app, getAdbPath, openExternal }) {
+export function registerRobotSetupIpc({ ipcMain, app, getAdbPath, openExternal, execFileImpl = execFileAsync }) {
   const service = new RobotSetupService({ cacheDir: join(app.getPath('userData'), '.wam-cache', 'robot-apks') });
   let busy = false;
-  const runAdb = (args, timeout = 15_000) => execFileAsync(getAdbPath(), args, {
+  const runAdb = (args, timeout = 15_000) => execFileImpl(getAdbPath(), args, {
     windowsHide: true, timeout, maxBuffer: 4 * 1024 * 1024
   });
   const listDevices = async () => parseRobotDevices((await runAdb(['devices', '-l'])).stdout);
@@ -24,6 +24,34 @@ export function registerRobotSetupIpc({ ipcMain, app, getAdbPath, openExternal }
   ipcMain.handle('robot-setup-devices', async () => {
     try { return { success: true, devices: await listDevices() }; }
     catch (error) { return { success: false, error: `设备检测失败：${error.message}` }; }
+  });
+  ipcMain.handle('robot-setup-get-device-ip', async (event, deviceId) => {
+    try {
+      const readyDevice = (await listDevices()).find((device) => device.id === deviceId && device.state === 'device' && device.usb);
+      if (!readyDevice) throw new Error('设备未连接或未授权');
+
+      // 获取设备的IP地址（通过adb shell ip addr或ifconfig）
+      const { stdout } = await runAdb(['-s', deviceId, 'shell', 'ip', 'addr', 'show', 'wlan0']);
+      const ipMatch = stdout.match(/inet\s+(\d+\.\d+\.\d+\.\d+)/);
+
+      if (ipMatch && ipMatch[1]) {
+        return { success: true, ipAddress: ipMatch[1], deviceId };
+      }
+
+      return { success: false, error: '未能获取设备IP地址' };
+    } catch (error) {
+      return { success: false, error: `获取IP失败：${error.message}` };
+    }
+  });
+  ipcMain.handle('robot-setup-inspection', async (event, deviceId) => {
+    try {
+      const readyDevice = (await listDevices()).find((device) => device.id === deviceId && device.state === 'device' && device.usb);
+      if (!readyDevice) throw new Error('请选择已连接并授权 USB 调试的设备，然后重试');
+      await runAdb(['-s', deviceId, 'shell', 'am', 'start', '-n', 'com.abr.bridge/com.abr.bridge.ui.activity.DeviceInspectionActivity']);
+      return { success: true, deviceId };
+    } catch (error) {
+      return { success: false, error: `打开设备自检失败：${error.message}` };
+    }
   });
   ipcMain.handle('robot-setup-version', async () => {
     try { return { success: true, release: await service.checkLatest() }; }

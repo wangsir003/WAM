@@ -26,7 +26,7 @@
             <div v-if="finished" class="completion-panel">
               <div class="completion-icon"><CheckOutlined /></div>
               <div class="eyebrow">ALL SET</div><h2>准备完成，开始工作吧</h2>
-              <p>设备配置已完成，并已确认登记到运维平台。</p>
+              <p>设备配置、自检及资产登记均已完成。</p>
               <div class="completion-details"><span>已完成步骤<strong>{{ steps.length }} / {{ steps.length }}</strong></span><span>已安装版本<strong>{{ installedVersion || '已确认' }}</strong></span><span>目标设备<strong>{{ selectedDevice || '—' }}</strong></span></div>
               <button class="primary-button" @click="$emit('close')">返回工作台 <ArrowRightOutlined /></button>
               <button class="text-button" @click="finished = false; current = steps.length - 1">返回检查配置</button>
@@ -35,7 +35,7 @@
             <template v-else>
               <div class="step-panel-header"><span class="step-kicker">STEP {{ String(current + 1).padStart(2, '0') }} <span>/ {{ String(steps.length).padStart(2, '0') }}</span></span><span class="step-category"><component :is="steps[current].icon" /> {{ steps[current].category }}</span></div>
               <div class="step-content" :key="current">
-                <h2>{{ steps[current].heading }}</h2>
+                <h2>{{ steps[current].heading }}<span v-if="current === 9" class="inspection-title-note">（以下两种方式都可以）</span></h2>
 
                 <template v-if="current === 0">
                   <figure class="screen-connection-figure">
@@ -58,14 +58,14 @@
                 </template>
 
                 <template v-else-if="current === 3">
-                  <div class="display-settings"><div class="phone-preview" aria-hidden="true"><div class="phone-screen"><span /><span /><span /><i /></div><span class="rotation-mark">↻ 90°</span></div><div class="display-settings-copy"><div class="instruction-label">设置 → 更多设置</div><div class="target-setting"><span>主屏旋转</span><strong>90<small>°</small></strong></div><div class="target-setting"><span>显示密度</span><strong>160<small> dpi</small></strong></div><div class="otg-setting-example" role="img" aria-label="OTG Host 开关关闭"><span><strong>OTG Host</strong><small>关闭</small></span><i aria-hidden="true" /></div></div></div>
+                  <div class="display-settings"><div class="phone-preview" aria-hidden="true"><div class="phone-screen"><span /><span /><span /><i /></div><span class="rotation-mark">↻ 270°</span></div><div class="display-settings-copy"><div class="instruction-label">设置 → 更多设置</div><div class="target-setting"><span>主屏旋转</span><strong>270<small>°</small></strong></div><div class="target-setting"><span>显示密度</span><strong>160<small> dpi</small></strong></div><div class="target-setting otg-setting-example" role="img" aria-label="OTG Host 开关关闭"><span><strong>OTG Host</strong><small>关闭</small></span><div class="otg-setting-controls"><i aria-hidden="true" /><strong class="otg-restart-hint">(关闭后需重启生效)</strong></div></div></div></div>
                   <aside class="otg-restart-alert" role="note">
                     <div class="otg-restart-copy"><WarningOutlined /><strong>关闭 OTG Host 后需重启安卓板</strong></div>
                     <p>从屏幕顶部向下滑两次，点击图中的电源图标，再选择重启。</p>
                     <img :src="otgRestartImage" alt="下拉两次状态栏后，点击圈出的电源图标重启安卓板" />
                   </aside>
                   <p class="inline-hint">调整后，确认屏幕为竖屏且内容完整。</p>
-                  <label class="confirmation-check"><input v-model="checks.display" type="checkbox" /><span>已确认旋转 90°、密度 160，且 OTG Host 已关闭</span></label>
+                  <label class="confirmation-check"><input v-model="checks.display" type="checkbox" /><span>已确认旋转 270°、密度 160，且 OTG Host 已关闭</span></label>
                 </template>
 
                 <template v-else-if="current === 4">
@@ -74,6 +74,53 @@
                     <figure class="usb-port-figure"><img :src="usbPortImage" alt="安卓版 Android 12 USB 调试接口位置" /><figcaption>连接标记为“安卓 12”的 USB 接口</figcaption></figure>
                   </div>
                   <p class="body-copy">弹出 USB 调试授权时，选择<strong>允许</strong>。</p>
+
+                  <div class="branch-selector-card">
+                    <div class="branch-selector-heading">
+                      <div class="branch-icon-wrapper">
+                        <button class="branch-icon-button" @click="branchSelectorVisible = !branchSelectorVisible" :title="branchNumber !== '' ? `序号: ${branchNumber} | IP: ${androidIpFromBranch}` : '点击选择序号'">
+                          <NumberOutlined />
+                          <span v-if="branchNumber !== ''" class="branch-badge">{{ branchNumber }}</span>
+                        </button>
+                        <div v-if="branchNumber !== ''" class="branch-ip-display">
+                          <strong>序号 {{ branchNumber }}</strong>
+                          <small>{{ androidIpFromBranch }}</small>
+                        </div>
+                      </div>
+                      <div class="branch-selector-info">
+                        <strong>机器人序号与IP配置</strong>
+                        <p>选择序号自动填充IP，或输入IP自动识别序号</p>
+                      </div>
+                    </div>
+
+                    <div v-if="branchSelectorVisible" class="branch-selector-panel">
+                      <div class="branch-input-group">
+                        <label>输入或选择序号</label>
+                        <input v-model.number="branchNumber" type="number" min="0" max="999" placeholder="输入序号 0-999" class="branch-input" />
+                      </div>
+
+                      <div class="branch-quick-select">
+                        <span class="quick-select-label">快速选择：</span>
+                        <div class="quick-select-buttons">
+                          <button v-for="n in 20" :key="n-1" class="quick-select-btn" :class="{ active: branchNumber === n-1 }" @click="branchNumber = n-1">{{ n-1 }}</button>
+                        </div>
+                      </div>
+
+                      <div v-if="androidIpFromBranch" class="branch-result">
+                        <div class="result-item">
+                          <span class="result-label">序号</span>
+                          <strong>{{ branchNumber }}</strong>
+                        </div>
+                        <RightOutlined class="result-arrow" />
+                        <div class="result-item">
+                          <span class="result-label">安卓板IP</span>
+                          <strong class="result-ip">{{ androidIpFromBranch }}</strong>
+                        </div>
+                      </div>
+                      <p v-else-if="branchNumber !== ''" class="branch-error">未找到序号 {{ branchNumber }} 对应的IP地址</p>
+                    </div>
+                  </div>
+
                   <div class="device-section-heading"><strong>USB 设备 <span>{{ usbDevices.length }}</span></strong><button class="secondary-button small" :disabled="refreshing || operationBusy" @click="refreshDevices"><ReloadOutlined :spin="refreshing" /> {{ refreshing ? '检测中' : '刷新设备' }}</button></div>
                   <div v-if="deviceError" class="notice error" role="alert"><InfoCircleOutlined /><p>{{ deviceError }}</p></div>
                   <div v-if="!usbDevices.length" class="device-empty"><UsbOutlined /><strong>未检测到 USB 设备</strong><p>连接后刷新；仍未出现，请检查前序设置和调试线。</p></div>
@@ -140,31 +187,54 @@
                   <label class="confirmation-check automation-confirmation"><input v-model="checks.automation" type="checkbox" /><span>已核对底座IP、以太网和Edge配置，<strong>与路由表规划一致；</strong></span></label>
                 </template>
 
-                <template v-else-if="current === 8">
-                  <div class="instruction-block"><div class="instruction-label"><span>01</span> 机器人应用首页 →「WIFI 调试」</div></div>
-                  <div class="wifi-guide" aria-label="设备端 WIFI 调试操作示意">
-                    <div class="wifi-guide-heading"><WifiOutlined /><strong>WIFI 调试</strong><span>设备端操作示意</span></div>
-                    <div class="wifi-network-options"><span class="selected"><i />以太网 <b>选中此项</b></span><span><i />WIFI</span></div>
-                    <div class="wifi-address"><span><small>IP 地址</small>当前设备的以太网 IP</span><span><small>端口</small><strong>5555</strong></span></div>
-                    <div class="wifi-enable-example"><span>点击</span><strong>开启 WIFI 调试</strong><ArrowRightOutlined /></div>
-                  </div>
-                  <p class="inline-hint">IP 与路由表规划一致；点击开启后，确认页面显示已开启。</p>
-                  <label class="confirmation-check"><input v-model="checks.wifi" type="checkbox" /><span>已选中以太网，并确认 WiFi 调试已开启</span></label>
+                <template v-else-if="current === 9">
+                  <p class="inspection-intro">选择以下任一方式打开自检页面。检查完成后，处理<strong class="inspection-status-pending">“待处理”项</strong>，并人工确认<strong class="inspection-status-confirm">“待确认”项</strong>。</p>
+
+                  <section class="inspection-method inspection-method-primary">
+                    <div class="inspection-method-heading"><span class="inspection-method-number">01</span><div><h3>方式一：自动打开自检页</h3></div></div>
+                    <button class="primary-button inspection-button" :disabled="!selectedReadyDevice || operationBusy" @click="startDeviceInspection"><LoadingOutlined v-if="inspectionBusy" /><SafetyCertificateOutlined v-else />{{ inspectionBusy ? '正在打开…' : '打开自检页' }}</button>
+                    <p v-if="!selectedReadyDevice" class="inline-hint">请先在第 5 步连接并授权 USB 设备。</p>
+                    <p v-if="inspectionError" class="notice error inspection-feedback" role="alert"><InfoCircleOutlined /><span>{{ inspectionError }}</span></p>
+                    <p v-else-if="inspectionStarted" class="inspection-success" role="status"><CheckCircleFilled /> 自检页面已打开，请在设备上完成检查。</p>
+                  </section>
+
+                  <section class="inspection-method">
+                    <div class="inspection-method-heading"><span class="inspection-method-number">02</span><div><h3>方式二：手动打开</h3></div></div>
+                    <ol class="inspection-manual-steps"><li>在设备屏幕右上角连续点击 <strong>10 次</strong>，输入首页密码 <code>robot123</code> 进入首页。</li><li>点击首页右下角悬浮框中的<strong>自动检测</strong>，进入自检页面。</li></ol>
+                    <div class="inspection-reference-grid"><figure><img :src="autoCheckEntryImage" alt="机器人应用首页右下角自动检测入口" /><figcaption>首页入口</figcaption></figure><figure><img :src="inspectionPageImage" alt="设备自检页面及检查结果" /><figcaption>自检页面</figcaption></figure></div>
+                  </section>
+
+                  <label class="confirmation-check inspection-confirmation"><input v-model="checks.inspection" type="checkbox" /><span>已完成设备自检，并处理“待处理”项、人工确认“待确认”项</span></label>
                 </template>
 
-                <template v-else-if="current === 9">
-                  <div class="registration-platform">
-                    <div class="registration-platform-heading"><span class="registration-platform-icon"><BranchesOutlined /></span><div><strong>运维平台</strong><span class="registration-environment">测试环境</span><p>http://192.168.4.241:16090/</p></div></div>
-                    <button class="primary-button" :disabled="openingRegistration" @click="openRegistration"><LoadingOutlined v-if="openingRegistration" /><ExportOutlined v-else />{{ openingRegistration ? '正在打开…' : '去登记' }}</button>
-                  </div>
-                  <p class="inline-hint">暂用测试环境，点击「去登记」将在系统默认浏览器中打开。</p>
-                  <p v-if="registrationError" class="registration-error" role="alert"><InfoCircleOutlined />{{ registrationError }}</p>
-                  <div class="instruction-block">
-                    <div class="instruction-label"><span>01</span> 登录后，按以下菜单进入</div>
+                <template v-else-if="current === 8">
+                  <p class="registration-intro">先创建资产，再将平台生成的<strong>整机 SN</strong>填写到安卓板并注册。</p>
+                  <section class="registration-stage" :class="{ done: checks.assetCreated }" aria-labelledby="registration-create-title">
+                    <div class="registration-stage-heading"><span class="registration-stage-number"><CheckOutlined v-if="checks.assetCreated" /><span v-else>01</span></span><h3 id="registration-create-title">创建资产，复制整机 SN</h3><span class="registration-device-label"><DesktopOutlined /> 电脑浏览器</span></div>
+                    <div class="registration-platform">
+                      <div class="registration-platform-heading"><span class="registration-platform-icon"><BranchesOutlined /></span><div><strong>运维平台</strong><span class="registration-environment">测试环境</span><p>http://192.168.4.241:16090/</p></div></div>
+                      <button class="primary-button" :disabled="openingRegistration" @click="openRegistration"><LoadingOutlined v-if="openingRegistration" /><ExportOutlined v-else />{{ openingRegistration ? '正在打开…' : '去登记' }}</button>
+                    </div>
+                    <p v-if="registrationError" class="registration-error" role="alert"><InfoCircleOutlined />{{ registrationError }}</p>
+                    <p class="inline-hint">点击「去登记」，在系统默认浏览器中打开测试平台。</p>
                     <div class="settings-path registration-path"><span>运维平台</span><RightOutlined /><span>资产管理</span><RightOutlined /><span>资产台账</span><RightOutlined /><span>新增资产</span></div>
-                  </div>
-                  <div class="instruction-block"><div class="instruction-label"><span>02</span> 填写当前设备资料并保存</div></div>
-                  <label class="confirmation-check"><input v-model="checks.registration" type="checkbox" /><span>已在运维平台完成当前设备的资产登记</span></label>
+                    <p class="registration-sn-hint">填写设备资料并保存，复制平台生成的<strong>整机 SN</strong>。</p>
+                    <label class="confirmation-check registration-stage-check"><input v-model="checks.assetCreated" type="checkbox" /><span>资产已创建，已复制整机 SN</span></label>
+                  </section>
+
+                  <section class="registration-stage" :class="{ done: checks.registration }" aria-labelledby="registration-board-title">
+                    <div class="registration-stage-heading"><span class="registration-stage-number"><CheckOutlined v-if="checks.registration" /><span v-else>02</span></span><h3 id="registration-board-title">填写整机 SN，注册设备</h3><span class="registration-device-label"><AndroidOutlined /> 安卓板</span></div>
+                    <div class="settings-path registration-path"><span>首页</span><RightOutlined /><span>机器人底座配置</span><RightOutlined /><span>设备信息</span></div>
+                    <div class="registration-board-body">
+                      <ol class="registration-board-actions">
+                        <li><span>1</span><div>选中<strong>运维平台整机 SN</strong><small>在安卓板「设备信息」中切换到此选项。</small></div></li>
+                        <li><span>2</span><div>在下方输入框填写<strong>平台生成的整机 SN</strong><small>粘贴刚创建资产后复制的整机 SN。</small></div></li>
+                        <li><span>3</span><div>点击<strong class="registration-action-emphasis">注册到运维平台</strong><small>确认注册成功后，勾选下方完成确认。</small></div></li>
+                      </ol>
+                      <figure class="registration-board-figure"><img :src="platformRegistrationImage" alt="安卓板机器人底座配置的设备信息：选中运维平台整机 SN，填写平台生成的整机 SN，点击注册到运维平台" /><figcaption>安卓板操作参考</figcaption></figure>
+                    </div>
+                    <label class="confirmation-check registration-stage-check"><input v-model="checks.registration" type="checkbox" /><span>已完成资产登记，并在安卓板注册到运维平台成功</span></label>
+                  </section>
                   <p v-if="checks.registration && !previousStepsComplete" class="inline-hint">请先完成前 {{ steps.length - 1 }} 步，再完成配置。</p>
                 </template>
               </div>
@@ -184,11 +254,15 @@ import { message } from 'ant-design-vue';
 import screenConnectionImage from '@/assets/robot-screen-connection.png';
 import usbPortImage from '@/assets/usb-android-port.png';
 import otgRestartImage from '@/assets/otg-restart-shortcut.png';
+import inspectionPageImage from '@/assets/device-inspection-page.png';
+import autoCheckEntryImage from '@/assets/device-auto-check-entry.png';
+import platformRegistrationImage from '@/assets/robot-platform-registration.png';
+import routingTableData from '@/assets/routing-table.json';
 import {
   AndroidOutlined, ArrowLeftOutlined, ArrowRightOutlined, BranchesOutlined, CheckCircleFilled,
   CheckOutlined, CloudDownloadOutlined, CopyOutlined, DesktopOutlined, DownloadOutlined,
-  ExportOutlined, InfoCircleOutlined, LoadingOutlined, LockOutlined, ReloadOutlined,
-  RightOutlined, SafetyCertificateOutlined, SettingOutlined, UsbOutlined, WarningOutlined, WifiOutlined
+  ExportOutlined, InfoCircleOutlined, LoadingOutlined, LockOutlined, NumberOutlined, ReloadOutlined,
+  RightOutlined, SafetyCertificateOutlined, SettingOutlined, UsbOutlined, WarningOutlined
 } from '@ant-design/icons-vue';
 
 const props = defineProps({ isDark: { type: Boolean, default: true }, active: Boolean });
@@ -203,23 +277,34 @@ const steps = [
   { title: 'ROOT 设备', caption: 'root · remount · reboot', heading: 'ROOT 设备并重启', category: '系统操作', icon: SettingOutlined },
   { title: '安装机器人应用', caption: '检查更新并安装', heading: '安装机器人应用', category: '应用安装', icon: DownloadOutlined },
   { title: '校验自动化配置', caption: '核对路由表规划', heading: '核对自动化配置', category: '配置校验', icon: SafetyCertificateOutlined },
-  { title: '开启 WiFi 调试', caption: '选中以太网后开启', heading: '开启 WiFi 调试', category: '网络调试', icon: WifiOutlined },
-  { title: '登记设备', caption: '运维平台 · 资产台账', heading: '登记设备', category: '资产登记', icon: BranchesOutlined }
+  { title: '登记设备', caption: '创建资产 · 安卓板注册', heading: '登记设备', category: '资产登记', icon: BranchesOutlined },
+  { title: '设备自检', caption: '运行检测并确认结果', heading: '设备自检', category: '设备检查', icon: SafetyCertificateOutlined }
 ];
 const current = ref(0);
 const completed = ref([]);
 const finished = ref(false);
-const checks = reactive({ screen: false, reset: false, developer: false, display: false, automation: false, wifi: false, registration: false });
+const checks = reactive({ screen: false, reset: false, developer: false, display: false, automation: false, inspection: false, assetCreated: false, registration: false });
 const openingRegistration = ref(false);
 const registrationError = ref('');
 const devices = ref([]);
 const refreshing = ref(false);
 const deviceError = ref('');
 const selectedDevice = ref('');
+const routingTable = routingTableData;
+const branchNumber = ref('');
+const branchSelectorVisible = ref(false);
+const androidIpFromBranch = computed(() => {
+  if (branchNumber.value === '') return '';
+  const branch = routingTable.find(item => item.branchNumber === parseInt(branchNumber.value));
+  return branch ? branch.androidIp : '';
+});
 const usbDevices = computed(() => devices.value.filter(device => device.usb));
 const readyDevices = computed(() => usbDevices.value.filter(device => device.state === 'device'));
 const selectedReadyDevice = computed(() => readyDevices.value.find(device => device.id === selectedDevice.value));
 const busy = ref(false);
+const inspectionBusy = ref(false);
+const inspectionError = ref('');
+const inspectionStarted = ref(false);
 const rootBusy = ref(false);
 const rootProgress = ref(null);
 const rootDevice = ref('');
@@ -228,7 +313,7 @@ const mirrorTools = [{ type: 'scrcpy', name: 'scrcpy' }, { type: 'qtscrcpy', nam
 const mirrorType = ref('scrcpy');
 const mirrorLoading = ref(false);
 const mirrorFeedback = ref(null);
-const operationBusy = computed(() => busy.value || mirrorLoading.value || rootBusy.value);
+const operationBusy = computed(() => busy.value || mirrorLoading.value || rootBusy.value || inspectionBusy.value);
 const release = ref(null);
 const checkingVersion = ref(false);
 const versionError = ref('');
@@ -243,8 +328,8 @@ let removeProgressListener;
 let removeRootProgressListener;
 const phaseLabel = computed(() => ({ checking: '正在检查更新…', verifying: '正在校验缓存…', downloading: '正在下载安装包…', ready: '正在准备安装…', installing: '正在安装应用…' })[progress.value.phase] || '正在处理…');
 const previousStepsComplete = computed(() => steps.slice(0, -1).every((_, index) => completed.value.includes(index)));
-const canContinue = computed(() => [checks.screen, checks.reset, checks.developer, checks.display, !!selectedReadyDevice.value, !!rootCompletedForDevice.value, !!installedForDevice.value, checks.automation, checks.wifi, checks.registration && previousStepsComplete.value][current.value]);
-const nextLabel = computed(() => ['屏幕已连接，继续', '已重启，继续', '已设置，继续', '已调整，继续', '设备已就绪，继续', '已 ROOT 并重启，继续', '安装完成，继续', '已核对，继续', '已开启，去登记', '完成配置'][current.value]);
+const canContinue = computed(() => [checks.screen, checks.reset, checks.developer, checks.display, !!selectedReadyDevice.value, !!rootCompletedForDevice.value, !!installedForDevice.value, checks.automation, checks.assetCreated && checks.registration && previousStepsComplete.value, checks.inspection && previousStepsComplete.value][current.value]);
+const nextLabel = computed(() => ['屏幕已连接，继续', '已重启，继续', '已设置，继续', '已调整，继续', '设备已就绪，继续', '已 ROOT 并重启，继续', '安装完成，继续', '已核对，继续', '登记已完成，继续', '自检已确认，完成配置'][current.value]);
 
 function goToStep(index) { if (operationBusy.value || index < 0 || index >= steps.length) return; finished.value = false; current.value = index; }
 function completeStep() {
@@ -266,8 +351,28 @@ async function refreshDevices() {
     deviceError.value = '';
     const selectedStillConnected = devices.value.some(device => device.id === selectedDevice.value && device.usb);
     if (!selectedStillConnected && !selectedReadyDevice.value) selectedDevice.value = readyDevices.value[0]?.id || selectedDevice.value;
+
+    // 尝试从设备ID逆推序号
+    if (selectedDevice.value && branchNumber.value === '') {
+      detectBranchFromDeviceId(selectedDevice.value);
+    }
   } catch (error) { deviceError.value = error.message; devices.value = []; }
   finally { refreshing.value = false; }
+}
+function detectBranchFromDeviceId(deviceId) {
+  // 尝试从设备IP地址逆推序号
+  // 这里需要通过IPC获取设备的IP地址
+  window.electronAPI?.getDeviceIpAddress?.(deviceId).then(result => {
+    if (result.success && result.ipAddress) {
+      const branch = routingTable.find(item => item.androidIp === result.ipAddress);
+      if (branch) {
+        branchNumber.value = branch.branchNumber;
+        message.success(`已自动识别序号：${branch.branchNumber}`);
+      }
+    }
+  }).catch(() => {
+    // 静默失败，不影响正常流程
+  });
 }
 async function loadMirrorType() {
   try {
@@ -310,6 +415,19 @@ async function runRootSetup() {
   } catch (error) {
     if (selectedDevice.value === target) rootProgress.value = { phase: 'error', message: error.message };
   } finally { rootBusy.value = false; }
+}
+async function startDeviceInspection() {
+  if (inspectionBusy.value || !selectedReadyDevice.value) return;
+  inspectionBusy.value = true;
+  inspectionError.value = '';
+  inspectionStarted.value = false;
+  try {
+    if (!window.electronAPI?.startRobotInspection) throw new Error('请在 WAM 桌面应用中启动设备自检');
+    const result = await window.electronAPI.startRobotInspection(selectedDevice.value);
+    if (!result.success) throw new Error(result.error || '打开设备自检失败，请重试');
+    inspectionStarted.value = true;
+  } catch (error) { inspectionError.value = error.message; }
+  finally { inspectionBusy.value = false; }
 }
 async function checkVersion() {
   if (checkingVersion.value || busy.value) return;
@@ -363,8 +481,17 @@ watch(current, (index) => {
 });
 watch(() => props.active, (active) => { if (active) { refreshDevices(); loadMirrorType(); } });
 watch(mirrorType, () => { mirrorFeedback.value = null; });
+watch(() => checks.assetCreated, (created) => {
+  if (!created) checks.registration = false;
+});
 watch(() => checks.registration, (registered) => {
   if (!registered) {
+    completed.value = completed.value.filter(index => index !== 8);
+    finished.value = false;
+  }
+});
+watch(() => checks.inspection, (inspected) => {
+  if (!inspected) {
     completed.value = completed.value.filter(index => index !== steps.length - 1);
     finished.value = false;
   }
@@ -375,8 +502,12 @@ watch(selectedDevice, (value, previous) => {
     completed.value = completed.value.filter(index => index < 4);
     rootDevice.value = '';
     rootProgress.value = null;
-    installedDevice.value = ''; installedVersion.value = ''; checks.automation = false; checks.wifi = false; checks.registration = false;
+    installedDevice.value = ''; installedVersion.value = ''; checks.automation = false; checks.inspection = false; checks.assetCreated = false; checks.registration = false;
     progress.value = { phase: 'idle', percent: null, message: '' }; finished.value = false;
+  }
+  // 当选择新设备时，尝试逆推序号
+  if (value && value !== previous) {
+    detectBranchFromDeviceId(value);
   }
 });
 onMounted(() => {
@@ -804,17 +935,146 @@ button {
   color: var(--accent);
   font-weight: 600;
 }
+.registration-intro {
+  margin: 12px 0 18px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.registration-intro strong, .registration-sn-hint strong {
+  color: var(--accent);
+  font-weight: 600;
+}
+.registration-stage {
+  margin-top: 14px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--subtle);
+}
+.registration-stage.done {
+  border-color: var(--accent);
+}
+.registration-stage-heading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.registration-stage-number {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  color: var(--accent);
+  background: var(--accent-tint);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+.registration-stage-heading h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+.registration-device-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10px;
+}
+.registration-stage > .registration-path {
+  margin-top: 13px;
+}
+.registration-sn-hint {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.registration-stage-check {
+  margin: 13px 0 0;
+  padding: 11px 12px;
+  font-size: 12px;
+}
+.registration-board-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  align-items: center;
+  gap: 18px;
+  margin-top: 15px;
+}
+.registration-board-actions {
+  display: grid;
+  gap: 15px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.registration-board-actions li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.registration-board-actions li > span {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  color: var(--accent);
+  font-size: 10px;
+}
+.registration-board-actions strong {
+  display: block;
+  color: var(--text);
+  font-weight: 600;
+}
+.registration-board-actions small {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+}
+.registration-board-actions .registration-action-emphasis {
+  color: var(--accent);
+}
+.registration-board-figure {
+  margin: 0;
+  min-width: 0;
+}
+.registration-board-figure img {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #fff;
+}
+.registration-board-figure figcaption {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 10px;
+  text-align: center;
+}
 .registration-platform {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 18px;
-  margin: 22px 0 10px;
-  padding: 20px;
+  margin: 13px 0 10px;
+  padding: 13px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: var(--subtle);
+  background: var(--surface);
 }
 .registration-platform-heading {
   display: flex;
@@ -1118,11 +1378,7 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  margin-top: 6px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--surface-raised);
+  margin-top: 0;
 }
 .otg-setting-example > span {
   display: grid;
@@ -1137,7 +1393,13 @@ button {
   color: var(--muted);
   font-size: 11px;
 }
-.otg-setting-example > i {
+.otg-setting-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.otg-setting-controls > i {
   position: relative;
   width: 42px;
   height: 24px;
@@ -1146,7 +1408,7 @@ button {
   border-radius: 14px;
   background: #7c8588;
 }
-.otg-setting-example > i::after {
+.otg-setting-controls > i::after {
   content: '';
   position: absolute;
   top: 3px;
@@ -1155,6 +1417,12 @@ button {
   height: 16px;
   border-radius: 50%;
   background: #f4f6f6;
+}
+.otg-restart-hint {
+  color: #e36f68 !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  white-space: nowrap;
 }
 .otg-restart-alert {
   margin-top: 15px;
@@ -1667,6 +1935,191 @@ button {
 .password-card button {
   margin-left: auto;
 }
+.branch-selector-card {
+  margin: 22px 0;
+  padding: 18px;
+  background: var(--accent-tint);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+}
+.branch-selector-heading {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+.branch-icon-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.branch-icon-button {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  background: var(--surface-raised);
+  border: 2px solid var(--border);
+  color: var(--accent);
+  font-size: 24px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: all .2s;
+}
+.branch-icon-button:hover {
+  border-color: var(--accent);
+  transform: scale(1.05);
+}
+.branch-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 2px solid var(--bg);
+  min-width: 24px;
+  text-align: center;
+}
+.branch-ip-display {
+  display: grid;
+  gap: 4px;
+}
+.branch-ip-display strong {
+  font-size: 14px;
+  color: var(--text);
+  font-weight: 600;
+}
+.branch-ip-display small {
+  font-size: 11px;
+  color: var(--accent);
+  font-family: 'Consolas', 'Monaco', monospace;
+}
+.branch-selector-info strong {
+  font-size: 15px;
+  font-weight: 600;
+  display: block;
+}
+.branch-selector-info p {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 4px 0 0;
+  line-height: 1.7;
+}
+.branch-selector-panel {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.branch-input-group {
+  margin-bottom: 14px;
+}
+.branch-input-group label {
+  display: block;
+  font-size: 12px;
+  color: var(--text);
+  margin-bottom: 8px;
+  font-weight: 500;
+}
+.branch-input {
+  width: 100%;
+  background: var(--subtle);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 11px 14px;
+  font-size: 14px;
+  font-family: 'Consolas', 'Monaco', monospace;
+}
+.branch-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-color: var(--accent);
+}
+.branch-quick-select {
+  margin-bottom: 16px;
+}
+.quick-select-label {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+.quick-select-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.quick-select-btn {
+  padding: 6px 11px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all .15s;
+  min-width: 38px;
+}
+.quick-select-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.quick-select-btn.active {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+.branch-result {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  margin-top: 14px;
+}
+.result-item {
+  flex: 1;
+  display: grid;
+  gap: 6px;
+}
+.result-label {
+  font-size: 10px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.result-item strong {
+  font-size: 16px;
+  color: var(--text);
+  font-weight: 600;
+}
+.result-ip {
+  color: var(--accent) !important;
+  font-family: 'Consolas', 'Monaco', monospace;
+}
+.result-arrow {
+  color: var(--accent);
+  font-size: 14px;
+  flex-shrink: 0;
+}
+.branch-error {
+  margin: 14px 0 0;
+  padding: 11px;
+  background: #ed7b730a;
+  border: 1px solid #ed7b7333;
+  border-radius: 6px;
+  color: #da8c86;
+  font-size: 12px;
+  text-align: center;
+}
 .automation-review {
   padding: 17px;
   border: 1px solid var(--border);
@@ -1718,100 +2171,145 @@ button {
 .automation-fix strong {
   font-weight: 500;
 }
-.wifi-guide {
-  margin-top: 18px;
-  padding: 22px;
+.inspection-title-note {
+  margin-left: 12px;
+  color: #e36f68;
+  font-size: 16px;
+  font-weight: 500;
+  vertical-align: middle;
+}
+.inspection-intro {
+  margin: 12px 0 18px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.8;
+}
+.inspection-status-pending,
+.inspection-status-confirm {
+  font-weight: 600;
+}
+.inspection-status-pending {
+  color: #e4b864;
+}
+.inspection-status-confirm {
+  color: #e36f68;
+}
+.inspection-method {
+  margin-top: 14px;
+  padding: 16px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--subtle);
 }
-.wifi-guide-heading {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 14px;
-}
-.wifi-guide-heading > .anticon {
-  color: var(--accent);
-}
-.wifi-guide-heading > span:last-child {
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 10px;
-}
-.wifi-network-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin: 22px 0;
-}
-.wifi-network-options > span {
-  display: flex;
-  flex: 1;
-  gap: 8px;
-  align-items: center;
-  padding: 14px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  font-size: 13px;
-  color: var(--muted);
-}
-.wifi-network-options i {
-  width: 15px;
-  height: 15px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  border: 1px solid var(--muted);
-}
-.wifi-network-options .selected {
-  background: var(--accent-tint);
+.inspection-method-primary {
   border-color: var(--accent);
-  color: var(--text);
-  font-weight: 600;
 }
-.wifi-network-options .selected i {
-  border: 4px solid var(--accent);
+.inspection-method-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
 }
-.wifi-network-options b {
+.inspection-method-number {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  border-radius: 8px;
   color: var(--accent);
+  background: var(--accent-tint);
   font-size: 10px;
-  font-weight: 400;
+}
+.inspection-method-heading h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.inspection-method-heading p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.inspection-method-badge {
+  margin-left: auto;
+  padding: 3px 7px;
+  border-radius: 5px;
+  color: var(--accent-text);
+  background: var(--accent);
+  font-size: 10px;
   white-space: nowrap;
 }
-.wifi-address {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 0 2px 18px;
-  font-size: 13px;
+.inspection-button {
+  width: 100%;
+  margin-top: 15px;
 }
-.wifi-address small {
-  display: block;
-  margin-bottom: 7px;
-  font-size: 11px;
-  color: var(--muted);
-}
-.wifi-address strong {
-  font-size: 16px;
-  font-weight: 600;
-}
-.wifi-enable-example {
+.inspection-success {
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 16px 12px;
-  border: 1px solid var(--accent);
-  border-radius: 8px;
-  background: var(--accent-tint);
+  gap: 5px;
+  margin: 9px 0 0;
   color: var(--accent);
-  font-size: 14px;
-}
-.wifi-enable-example > span {
   font-size: 11px;
-  font-weight: 400;
+}
+.inspection-feedback {
+  margin: 10px 0 0;
+}
+.inspection-manual-steps {
+  display: grid;
+  gap: 8px;
+  margin: 15px 0 0;
+  padding-left: 23px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.inspection-manual-steps strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.inspection-manual-steps code {
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--accent);
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 600;
+}
+.inspection-reference-grid {
+  display: grid;
+  grid-template-columns: minmax(0, .72fr) minmax(0, 1.28fr);
+  gap: 12px;
+  margin-top: 15px;
+}
+.inspection-reference-grid figure {
+  margin: 0;
+  min-width: 0;
+}
+.inspection-reference-grid img {
+  display: block;
+  width: 100%;
+  height: 150px;
+  object-fit: contain;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #fff;
+}
+.inspection-reference-grid figure:last-child img {
+  object-fit: cover;
+  object-position: top center;
+}
+.inspection-reference-grid figcaption {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 10px;
+  text-align: center;
+}
+.inspection-confirmation {
+  margin-top: 15px;
 }
 .inline-link {
   border: 0;
@@ -1955,6 +2453,18 @@ button {
   }
 }
 @media (max-width: 1200px) {
+  .inspection-reference-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inspection-reference-grid figure:last-child {
+    max-width: 520px;
+  }
+  .registration-board-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .registration-board-figure {
+    max-width: 520px;
+  }
   .setup-container {
     padding: 24px 28px 20px;
   }
@@ -2035,6 +2545,12 @@ button {
   .automation-items > span {
     white-space: nowrap;
   }
+  .inspection-method {
+    padding: 13px;
+  }
+  .inspection-reference-grid img {
+    height: 130px;
+  }
 }
 @media (max-width: 640px) {
   .setup-container {
@@ -2087,12 +2603,6 @@ button {
   }
   .mirror-tools label {
     flex: 1;
-  }
-  .wifi-guide {
-    padding: 16px;
-  }
-  .wifi-network-options > span {
-    padding: 12px 8px;
   }
   .display-settings {
     gap: 18px;
@@ -2150,6 +2660,16 @@ button {
   }
   .registration-platform > .primary-button {
     width: 100%;
+  }
+  .registration-stage {
+    padding: 13px;
+  }
+  .registration-stage-heading h3 {
+    font-size: 13px;
+  }
+  .registration-device-label {
+    width: 100%;
+    margin-left: 35px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
