@@ -87,9 +87,35 @@
                 </div>
 
                 <div v-if="androidIpFromBranch" class="branch-result-preview">
-                  <a-tag color="success">
-                    序号 {{ branchNumber }} → {{ androidIpFromBranch }}
-                  </a-tag>
+                  <div class="branch-result-header">
+                    <strong>序号 {{ branchNumber }} 设备IP信息</strong>
+                  </div>
+                  <div class="branch-ip-grid">
+                    <div class="branch-ip-item">
+                      <span class="ip-label">网关/路由器</span>
+                      <span class="ip-value">{{ currentBranchInfo?.gateway || '-' }}</span>
+                    </div>
+                    <div class="branch-ip-item">
+                      <span class="ip-label">底盘IP</span>
+                      <span class="ip-value">{{ currentBranchInfo?.chassisIp || '-' }}</span>
+                    </div>
+                    <div class="branch-ip-item">
+                      <span class="ip-label">算力板IP</span>
+                      <span class="ip-value">{{ currentBranchInfo?.computeIp || '-' }}</span>
+                    </div>
+                    <div class="branch-ip-item">
+                      <span class="ip-label">摄像头IP</span>
+                      <span class="ip-value">{{ currentBranchInfo?.cameraIp || '-' }}</span>
+                    </div>
+                    <div class="branch-ip-item highlight">
+                      <span class="ip-label">安卓板IP</span>
+                      <span class="ip-value">{{ currentBranchInfo?.androidIp || '-' }}</span>
+                    </div>
+                    <div class="branch-ip-item">
+                      <span class="ip-label">网段CIDR</span>
+                      <span class="ip-value">{{ currentBranchInfo?.cidr || '-' }}</span>
+                    </div>
+                  </div>
                 </div>
               </div>
             </template>
@@ -271,9 +297,35 @@
                 </div>
 
                 <div v-if="androidIpFromBranch" class="branch-result-preview">
-                  <a-tag color="success">
-                    序号 {{ branchNumber }} → {{ androidIpFromBranch }}
-                  </a-tag>
+                  <div class="branch-result-header">
+                    <strong>序号 {{ branchNumber }} 设备IP信息</strong>
+                  </div>
+                  <div class="branch-ip-grid">
+                    <div class="branch-ip-item">
+                      <span class="ip-label">网关/路由器</span>
+                      <span class="ip-value">{{ currentBranchInfo?.gateway || '-' }}</span>
+                    </div>
+                    <div class="branch-ip-item">
+                      <span class="ip-label">底盘IP</span>
+                      <span class="ip-value">{{ currentBranchInfo?.chassisIp || '-' }}</span>
+                    </div>
+                    <div class="branch-ip-item">
+                      <span class="ip-label">算力板IP</span>
+                      <span class="ip-value">{{ currentBranchInfo?.computeIp || '-' }}</span>
+                    </div>
+                    <div class="branch-ip-item">
+                      <span class="ip-label">摄像头IP</span>
+                      <span class="ip-value">{{ currentBranchInfo?.cameraIp || '-' }}</span>
+                    </div>
+                    <div class="branch-ip-item highlight">
+                      <span class="ip-label">安卓板IP</span>
+                      <span class="ip-value">{{ currentBranchInfo?.androidIp || '-' }}</span>
+                    </div>
+                    <div class="branch-ip-item">
+                      <span class="ip-label">网段CIDR</span>
+                      <span class="ip-value">{{ currentBranchInfo?.cidr || '-' }}</span>
+                    </div>
+                  </div>
                 </div>
               </div>
             </template>
@@ -640,6 +692,11 @@ const androidIpFromBranch = computed(() => {
   if (branchNumber.value === '') return '';
   const branch = routingTable.find(item => item.branchNumber === parseInt(branchNumber.value));
   return branch ? branch.androidIp : '';
+});
+
+const currentBranchInfo = computed(() => {
+  if (branchNumber.value === '') return null;
+  return routingTable.find(item => item.branchNumber === parseInt(branchNumber.value));
 });
 
 // 选择序号后自动填充IP
@@ -1508,15 +1565,76 @@ async function handleWifiScrcpy(deviceId) {
 
 .branch-result-preview {
   margin-top: 12px;
-  padding: 8px;
+  padding: 12px;
   background: rgba(24, 144, 255, 0.08);
   border-radius: 6px;
-  text-align: center;
+  border: 1px solid rgba(24, 144, 255, 0.2);
 }
 
-.branch-result-preview .ant-tag {
+.branch-result-header {
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.branch-result-header strong {
+  color: #1890ff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.branch-ip-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.branch-ip-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  background: rgba(0, 0, 0, 0.3);
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: all 0.2s;
+}
+
+.branch-ip-item:hover {
+  background: rgba(0, 0, 0, 0.4);
+  border-color: rgba(24, 144, 255, 0.3);
+}
+
+.branch-ip-item.highlight {
+  background: rgba(24, 144, 255, 0.15);
+  border-color: rgba(24, 144, 255, 0.4);
+}
+
+.branch-ip-item.highlight:hover {
+  background: rgba(24, 144, 255, 0.2);
+  border-color: rgba(24, 144, 255, 0.5);
+}
+
+.ip-label {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.5);
+  font-weight: 500;
+  letter-spacing: 0.5px;
+}
+
+.ip-value {
   font-family: 'Consolas', 'Monaco', monospace;
-  font-size: 12px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.85);
+  font-weight: 600;
+}
+
+.branch-ip-item.highlight .ip-label {
+  color: #1890ff;
+}
+
+.branch-ip-item.highlight .ip-value {
+  color: #40a9ff;
 }
 
 :global(.ant-theme-dark) .wifi-connect-compact {
