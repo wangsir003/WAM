@@ -74,16 +74,18 @@
 
                 <a-divider style="margin: 8px 0;">快速选择</a-divider>
 
-                <div class="branch-quick-buttons">
-                  <a-button
-                    v-for="n in 20"
-                    :key="n-1"
-                    size="small"
-                    :type="branchNumber == (n-1) ? 'primary' : 'default'"
-                    @click="selectBranch(n-1)"
-                  >
-                    {{ n-1 }}
-                  </a-button>
+                <div class="branch-quick-buttons-scroll">
+                  <div class="branch-quick-buttons">
+                    <a-button
+                      v-for="n in 1000"
+                      :key="n-1"
+                      size="small"
+                      :type="branchNumber == (n-1) ? 'primary' : 'default'"
+                      @click="selectBranch(n-1)"
+                    >
+                      {{ n-1 }}
+                    </a-button>
+                  </div>
                 </div>
 
                 <div v-if="androidIpFromBranch" class="branch-result-preview">
@@ -91,27 +93,27 @@
                     <strong>序号 {{ branchNumber }} 设备IP信息</strong>
                   </div>
                   <div class="branch-ip-grid">
-                    <div class="branch-ip-item">
+                    <div class="branch-ip-item" @click="currentBranchInfo?.gateway && copyToClipboard(currentBranchInfo.gateway)">
                       <span class="ip-label">网关/路由器</span>
                       <span class="ip-value">{{ currentBranchInfo?.gateway || '-' }}</span>
                     </div>
-                    <div class="branch-ip-item">
+                    <div class="branch-ip-item" @click="currentBranchInfo?.chassisIp && copyToClipboard(currentBranchInfo.chassisIp)">
                       <span class="ip-label">底盘IP</span>
                       <span class="ip-value">{{ currentBranchInfo?.chassisIp || '-' }}</span>
                     </div>
-                    <div class="branch-ip-item">
+                    <div class="branch-ip-item" @click="currentBranchInfo?.computeIp && copyToClipboard(currentBranchInfo.computeIp)">
                       <span class="ip-label">算力板IP</span>
                       <span class="ip-value">{{ currentBranchInfo?.computeIp || '-' }}</span>
                     </div>
-                    <div class="branch-ip-item">
+                    <div class="branch-ip-item" @click="currentBranchInfo?.cameraIp && copyToClipboard(currentBranchInfo.cameraIp)">
                       <span class="ip-label">摄像头IP</span>
                       <span class="ip-value">{{ currentBranchInfo?.cameraIp || '-' }}</span>
                     </div>
-                    <div class="branch-ip-item highlight">
+                    <div class="branch-ip-item highlight" @click="currentBranchInfo?.androidIp && copyToClipboard(currentBranchInfo.androidIp)">
                       <span class="ip-label">安卓板IP</span>
                       <span class="ip-value">{{ currentBranchInfo?.androidIp || '-' }}</span>
                     </div>
-                    <div class="branch-ip-item">
+                    <div class="branch-ip-item" @click="currentBranchInfo?.cidr && copyToClipboard(currentBranchInfo.cidr)">
                       <span class="ip-label">网段CIDR</span>
                       <span class="ip-value">{{ currentBranchInfo?.cidr || '-' }}</span>
                     </div>
@@ -284,16 +286,18 @@
 
                 <a-divider style="margin: 8px 0;">快速选择</a-divider>
 
-                <div class="branch-quick-buttons">
-                  <a-button
-                    v-for="n in 20"
-                    :key="n-1"
-                    size="small"
-                    :type="branchNumber == (n-1) ? 'primary' : 'default'"
-                    @click="selectBranch(n-1)"
-                  >
-                    {{ n-1 }}
-                  </a-button>
+                <div class="branch-quick-buttons-scroll">
+                  <div class="branch-quick-buttons">
+                    <a-button
+                      v-for="n in 1000"
+                      :key="n-1"
+                      size="small"
+                      :type="branchNumber == (n-1) ? 'primary' : 'default'"
+                      @click="selectBranch(n-1)"
+                    >
+                      {{ n-1 }}
+                    </a-button>
+                  </div>
                 </div>
 
                 <div v-if="androidIpFromBranch" class="branch-result-preview">
@@ -301,27 +305,27 @@
                     <strong>序号 {{ branchNumber }} 设备IP信息</strong>
                   </div>
                   <div class="branch-ip-grid">
-                    <div class="branch-ip-item">
+                    <div class="branch-ip-item" @click="currentBranchInfo?.gateway && copyToClipboard(currentBranchInfo.gateway)">
                       <span class="ip-label">网关/路由器</span>
                       <span class="ip-value">{{ currentBranchInfo?.gateway || '-' }}</span>
                     </div>
-                    <div class="branch-ip-item">
+                    <div class="branch-ip-item" @click="currentBranchInfo?.chassisIp && copyToClipboard(currentBranchInfo.chassisIp)">
                       <span class="ip-label">底盘IP</span>
                       <span class="ip-value">{{ currentBranchInfo?.chassisIp || '-' }}</span>
                     </div>
-                    <div class="branch-ip-item">
+                    <div class="branch-ip-item" @click="currentBranchInfo?.computeIp && copyToClipboard(currentBranchInfo.computeIp)">
                       <span class="ip-label">算力板IP</span>
                       <span class="ip-value">{{ currentBranchInfo?.computeIp || '-' }}</span>
                     </div>
-                    <div class="branch-ip-item">
+                    <div class="branch-ip-item" @click="currentBranchInfo?.cameraIp && copyToClipboard(currentBranchInfo.cameraIp)">
                       <span class="ip-label">摄像头IP</span>
                       <span class="ip-value">{{ currentBranchInfo?.cameraIp || '-' }}</span>
                     </div>
-                    <div class="branch-ip-item highlight">
+                    <div class="branch-ip-item highlight" @click="currentBranchInfo?.androidIp && copyToClipboard(currentBranchInfo.androidIp)">
                       <span class="ip-label">安卓板IP</span>
                       <span class="ip-value">{{ currentBranchInfo?.androidIp || '-' }}</span>
                     </div>
-                    <div class="branch-ip-item">
+                    <div class="branch-ip-item" @click="currentBranchInfo?.cidr && copyToClipboard(currentBranchInfo.cidr)">
                       <span class="ip-label">网段CIDR</span>
                       <span class="ip-value">{{ currentBranchInfo?.cidr || '-' }}</span>
                     </div>
@@ -1549,18 +1553,43 @@ async function handleWifiScrcpy(deviceId) {
   margin-bottom: 8px;
 }
 
+.branch-quick-buttons-scroll {
+  max-height: 200px;
+  overflow-y: auto;
+  margin-top: 8px;
+  padding-right: 4px;
+}
+
+.branch-quick-buttons-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.branch-quick-buttons-scroll::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 3px;
+}
+
+.branch-quick-buttons-scroll::-webkit-scrollbar-thumb {
+  background: rgba(24, 144, 255, 0.3);
+  border-radius: 3px;
+}
+
+.branch-quick-buttons-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(24, 144, 255, 0.5);
+}
+
 .branch-quick-buttons {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 6px;
-  margin-top: 8px;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
 }
 
 .branch-quick-buttons .ant-btn {
-  padding: 4px 8px;
-  font-size: 12px;
+  padding: 2px 4px;
+  font-size: 11px;
   height: auto;
-  min-width: 48px;
+  min-width: 36px;
+  line-height: 1.2;
 }
 
 .branch-result-preview {
@@ -1598,11 +1627,15 @@ async function handleWifiScrcpy(deviceId) {
   border-radius: 4px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   transition: all 0.2s;
+  cursor: pointer;
+  user-select: none;
 }
 
 .branch-ip-item:hover {
   background: rgba(0, 0, 0, 0.4);
   border-color: rgba(24, 144, 255, 0.3);
+  transform: translateY(-1px);
+  box-shadow: 0 2px 6px rgba(24, 144, 255, 0.2);
 }
 
 .branch-ip-item.highlight {
