@@ -81,7 +81,8 @@
                       :key="n-1"
                       size="small"
                       :type="branchNumber == (n-1) ? 'primary' : 'default'"
-                      @click="selectBranch(n-1)"
+                      @click="selectBranchSingle(n-1)"
+                      @dblclick="selectBranchDouble(n-1)"
                     >
                       {{ n-1 }}
                     </a-button>
@@ -96,10 +97,28 @@
                     <div class="branch-ip-item" @click="currentBranchInfo?.gateway && copyToClipboard(currentBranchInfo.gateway)">
                       <span class="ip-label">网关/路由器</span>
                       <span class="ip-value">{{ currentBranchInfo?.gateway || '-' }}</span>
+                      <a-button
+                        v-if="currentBranchInfo?.gateway"
+                        type="text"
+                        size="small"
+                        class="ip-action-icon"
+                        :icon="h(ExportOutlined)"
+                        @click.stop="openInBrowser(`http://${currentBranchInfo.gateway}`)"
+                        title="在浏览器中打开"
+                      />
                     </div>
                     <div class="branch-ip-item" @click="currentBranchInfo?.chassisIp && copyToClipboard(currentBranchInfo.chassisIp)">
                       <span class="ip-label">底盘IP</span>
                       <span class="ip-value">{{ currentBranchInfo?.chassisIp || '-' }}</span>
+                      <a-button
+                        v-if="currentBranchInfo?.chassisIp"
+                        type="text"
+                        size="small"
+                        class="ip-action-icon"
+                        :icon="h(ExportOutlined)"
+                        @click.stop="openInBrowser(`http://${currentBranchInfo.chassisIp}:1448`)"
+                        title="在浏览器中打开"
+                      />
                     </div>
                     <div class="branch-ip-item" @click="currentBranchInfo?.computeIp && copyToClipboard(currentBranchInfo.computeIp)">
                       <span class="ip-label">算力板IP</span>
@@ -108,10 +127,28 @@
                     <div class="branch-ip-item" @click="currentBranchInfo?.cameraIp && copyToClipboard(currentBranchInfo.cameraIp)">
                       <span class="ip-label">摄像头IP</span>
                       <span class="ip-value">{{ currentBranchInfo?.cameraIp || '-' }}</span>
+                      <a-button
+                        v-if="currentBranchInfo?.cameraIp"
+                        type="text"
+                        size="small"
+                        class="ip-action-icon"
+                        :icon="h(ExportOutlined)"
+                        @click.stop="openInBrowser(`http://${currentBranchInfo.cameraIp}`)"
+                        title="在浏览器中打开"
+                      />
                     </div>
                     <div class="branch-ip-item highlight" @click="currentBranchInfo?.androidIp && copyToClipboard(currentBranchInfo.androidIp)">
                       <span class="ip-label">安卓板IP</span>
                       <span class="ip-value">{{ currentBranchInfo?.androidIp || '-' }}</span>
+                      <a-button
+                        v-if="currentBranchInfo?.androidIp"
+                        type="text"
+                        size="small"
+                        class="ip-action-icon"
+                        :icon="h(ArrowRightOutlined)"
+                        @click.stop="fillAndroidIpToInput"
+                        title="填充到连接输入框"
+                      />
                     </div>
                     <div class="branch-ip-item" @click="currentBranchInfo?.cidr && copyToClipboard(currentBranchInfo.cidr)">
                       <span class="ip-label">网段CIDR</span>
@@ -293,7 +330,8 @@
                       :key="n-1"
                       size="small"
                       :type="branchNumber == (n-1) ? 'primary' : 'default'"
-                      @click="selectBranch(n-1)"
+                      @click="selectBranchSingle(n-1)"
+                      @dblclick="selectBranchDouble(n-1)"
                     >
                       {{ n-1 }}
                     </a-button>
@@ -308,10 +346,28 @@
                     <div class="branch-ip-item" @click="currentBranchInfo?.gateway && copyToClipboard(currentBranchInfo.gateway)">
                       <span class="ip-label">网关/路由器</span>
                       <span class="ip-value">{{ currentBranchInfo?.gateway || '-' }}</span>
+                      <a-button
+                        v-if="currentBranchInfo?.gateway"
+                        type="text"
+                        size="small"
+                        class="ip-action-icon"
+                        :icon="h(ExportOutlined)"
+                        @click.stop="openInBrowser(`http://${currentBranchInfo.gateway}`)"
+                        title="在浏览器中打开"
+                      />
                     </div>
                     <div class="branch-ip-item" @click="currentBranchInfo?.chassisIp && copyToClipboard(currentBranchInfo.chassisIp)">
                       <span class="ip-label">底盘IP</span>
                       <span class="ip-value">{{ currentBranchInfo?.chassisIp || '-' }}</span>
+                      <a-button
+                        v-if="currentBranchInfo?.chassisIp"
+                        type="text"
+                        size="small"
+                        class="ip-action-icon"
+                        :icon="h(ExportOutlined)"
+                        @click.stop="openInBrowser(`http://${currentBranchInfo.chassisIp}:1448`)"
+                        title="在浏览器中打开"
+                      />
                     </div>
                     <div class="branch-ip-item" @click="currentBranchInfo?.computeIp && copyToClipboard(currentBranchInfo.computeIp)">
                       <span class="ip-label">算力板IP</span>
@@ -320,10 +376,28 @@
                     <div class="branch-ip-item" @click="currentBranchInfo?.cameraIp && copyToClipboard(currentBranchInfo.cameraIp)">
                       <span class="ip-label">摄像头IP</span>
                       <span class="ip-value">{{ currentBranchInfo?.cameraIp || '-' }}</span>
+                      <a-button
+                        v-if="currentBranchInfo?.cameraIp"
+                        type="text"
+                        size="small"
+                        class="ip-action-icon"
+                        :icon="h(ExportOutlined)"
+                        @click.stop="openInBrowser(`http://${currentBranchInfo.cameraIp}`)"
+                        title="在浏览器中打开"
+                      />
                     </div>
                     <div class="branch-ip-item highlight" @click="currentBranchInfo?.androidIp && copyToClipboard(currentBranchInfo.androidIp)">
                       <span class="ip-label">安卓板IP</span>
                       <span class="ip-value">{{ currentBranchInfo?.androidIp || '-' }}</span>
+                      <a-button
+                        v-if="currentBranchInfo?.androidIp"
+                        type="text"
+                        size="small"
+                        class="ip-action-icon"
+                        :icon="h(ArrowRightOutlined)"
+                        @click.stop="fillAndroidIpToInput"
+                        title="填充到连接输入框"
+                      />
                     </div>
                     <div class="branch-ip-item" @click="currentBranchInfo?.cidr && copyToClipboard(currentBranchInfo.cidr)">
                       <span class="ip-label">网段CIDR</span>
@@ -661,7 +735,9 @@ import {
   EditOutlined,
   DisconnectOutlined,
   ScanOutlined,
-  NumberOutlined
+  NumberOutlined,
+  ExportOutlined,
+  ArrowRightOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
 import routingTableData from '@/assets/routing-table.json';
@@ -703,8 +779,8 @@ const currentBranchInfo = computed(() => {
   return routingTable.find(item => item.branchNumber === parseInt(branchNumber.value));
 });
 
-// 选择序号后自动填充IP
-function selectBranch(number) {
+// 选择序号后自动填充IP（单击 - 不关闭弹框）
+function selectBranchSingle(number) {
   branchNumber.value = number;
   const branch = routingTable.find(item => item.branchNumber === parseInt(number));
   if (branch) {
@@ -715,10 +791,66 @@ function selectBranch(number) {
       ip3.value = ipParts[2];
       ip4.value = ipParts[3];
       message.success(`已填充序号 ${number} 的IP地址：${branch.androidIp}`);
-      branchSelectorVisible.value = false;
+      // 不关闭弹框
     }
   } else {
     message.warning(`未找到序号 ${number} 对应的IP地址`);
+  }
+}
+
+// 选择序号后自动填充IP（双击 - 关闭弹框）
+function selectBranchDouble(number) {
+  branchNumber.value = number;
+  const branch = routingTable.find(item => item.branchNumber === parseInt(number));
+  if (branch) {
+    const ipParts = branch.androidIp.split('.');
+    if (ipParts.length === 4) {
+      ip1.value = ipParts[0];
+      ip2.value = ipParts[1];
+      ip3.value = ipParts[2];
+      ip4.value = ipParts[3];
+      message.success(`已填充序号 ${number} 的IP地址：${branch.androidIp}`);
+      branchSelectorVisible.value = false; // 关闭弹框
+    }
+  } else {
+    message.warning(`未找到序号 ${number} 对应的IP地址`);
+  }
+}
+
+// 选择序号后自动填充IP（保留原函数以兼容输入框的使用）
+function selectBranch(number) {
+  selectBranchDouble(number);
+}
+
+// 在浏览器中打开URL
+function openInBrowser(url) {
+  if (window.electronAPI?.openUrl) {
+    window.electronAPI.openUrl(url).then(result => {
+      if (result.success) {
+        message.success('已在浏览器中打开');
+      } else {
+        message.error('打开浏览器失败: ' + result.error);
+      }
+    }).catch(error => {
+      message.error('操作失败: ' + error.message);
+    });
+  } else {
+    message.error('当前环境不支持打开外部链接');
+  }
+}
+
+// 填充安卓板IP到输入框并关闭弹框
+function fillAndroidIpToInput() {
+  if (currentBranchInfo.value?.androidIp) {
+    const ipParts = currentBranchInfo.value.androidIp.split('.');
+    if (ipParts.length === 4) {
+      ip1.value = ipParts[0];
+      ip2.value = ipParts[1];
+      ip3.value = ipParts[2];
+      ip4.value = ipParts[3];
+      message.success(`已填充安卓板IP：${currentBranchInfo.value.androidIp}`);
+      branchSelectorVisible.value = false; // 关闭弹框
+    }
   }
 }
 
@@ -1629,6 +1761,7 @@ async function handleWifiScrcpy(deviceId) {
   transition: all 0.2s;
   cursor: pointer;
   user-select: none;
+  position: relative;
 }
 
 .branch-ip-item:hover {
@@ -1646,6 +1779,40 @@ async function handleWifiScrcpy(deviceId) {
 .branch-ip-item.highlight:hover {
   background: rgba(24, 144, 255, 0.2);
   border-color: rgba(24, 144, 255, 0.5);
+}
+
+.ip-action-icon {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 2px !important;
+  height: 20px !important;
+  width: 20px !important;
+  min-width: 20px !important;
+  opacity: 0;
+  transition: opacity 0.2s;
+  color: rgba(255, 255, 255, 0.65) !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ip-action-icon:hover {
+  color: #1890ff !important;
+  background: rgba(24, 144, 255, 0.1) !important;
+}
+
+.branch-ip-item:hover .ip-action-icon {
+  opacity: 1;
+}
+
+.branch-ip-item.highlight .ip-action-icon {
+  color: #40a9ff !important;
+}
+
+.branch-ip-item.highlight .ip-action-icon:hover {
+  color: #1890ff !important;
+  background: rgba(24, 144, 255, 0.2) !important;
 }
 
 .ip-label {

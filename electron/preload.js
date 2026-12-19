@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 机器人配置向导
   openRobotRegistration: () => ipcRenderer.invoke('robot-setup-open-registration'),
+  openUrl: (url) => ipcRenderer.invoke('robot-setup-open-url', url),
   getRobotSetupDevices: () => ipcRenderer.invoke('robot-setup-devices'),
   getDeviceIpAddress: (deviceId) => ipcRenderer.invoke('robot-setup-get-device-ip', deviceId),
   startRobotInspection: (deviceId) => ipcRenderer.invoke('robot-setup-inspection', deviceId),

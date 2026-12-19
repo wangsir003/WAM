@@ -21,6 +21,14 @@ export function registerRobotSetupIpc({ ipcMain, app, getAdbPath, openExternal, 
       return { success: false, error: '无法打开系统浏览器，请重试或手动访问 http://192.168.4.241:16090/' };
     }
   });
+  ipcMain.handle('robot-setup-open-url', async (event, url) => {
+    try {
+      await openExternal(url);
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: `无法打开浏览器：${error.message}` };
+    }
+  });
   ipcMain.handle('robot-setup-devices', async () => {
     try { return { success: true, devices: await listDevices() }; }
     catch (error) { return { success: false, error: `设备检测失败：${error.message}` }; }
