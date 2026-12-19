@@ -556,7 +556,7 @@ export class ScreenMirrorManager {
       [ScreenMirrorType.SCRCPY]: new ScrcpyStrategy(executeCommand, CACHE_DIRS, mainWindow),
       [ScreenMirrorType.QTSCRCPY]: new QtScrcpyStrategy(executeCommand, CACHE_DIRS, mainWindow)
     };
-    this.currentType = ScreenMirrorType.SCRCPY; // 默认使用 Scrcpy
+    this.currentType = ScreenMirrorType.QTSCRCPY;
   }
 
   /**

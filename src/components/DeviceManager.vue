@@ -750,7 +750,7 @@ const pageStructureModalVisible = ref(false);
 const currentPageStructure = ref(null);
 const currentDeviceId = ref(null);
 const pageStructureRefreshing = ref(false);
-const screenMirrorType = ref('scrcpy'); // 默认使用 Scrcpy
+const screenMirrorType = ref('qtscrcpy');
 
 // WiFi 连接相关
 const ip1 = ref('');
