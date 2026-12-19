@@ -250,14 +250,13 @@ async function buildAndInstall() {
 
   try {
     message.info('开始编译项目...');
-    const projectPath = project.value.path;
+    const { path: projectPath, packageName } = project.value;
     const result = await window.electronAPI.buildProject(projectPath);
 
     if (result.success) {
       message.success('编译成功，开始安装并运行...');
       const apkPath = result.apkPath;
       const selectedDeviceIds = [...projectStore.selectedDevices];
-      const packageName = project.value.packageName;
 
       // 自动启动模式：传入 autoLaunch=true 和 packageName
       await installApkToDevices(apkPath, selectedDeviceIds, true, packageName);
@@ -281,8 +280,9 @@ async function selectAndInstallApk() {
   }
 
   try {
-    const apkPath = project.value.isApkOnly
-      ? project.value.path
+    const selectedProject = project.value;
+    const apkPath = selectedProject?.isApkOnly
+      ? selectedProject.path
       : await window.electronAPI.selectApkFile();
 
     if (!apkPath) return;
@@ -295,12 +295,10 @@ async function selectAndInstallApk() {
 }
 
 // 安装 APK 到设备
-async function installApkToDevices(apkPath, deviceIds = null, autoLaunch = false, packageName = null) {
+async function installApkToDevices(apkPath, deviceIds, autoLaunch = false, packageName = null) {
   installing.value = true;
   try {
-    const devices = deviceIds || [...projectStore.selectedDevices];
-    const pkgName = packageName || project.value.packageName;
-    const results = await window.electronAPI.installApk(apkPath, devices, autoLaunch, pkgName);
+    const results = await window.electronAPI.installApk(apkPath, deviceIds, autoLaunch, packageName);
 
     const successCount = results.filter(r => r.success).length;
     const failCount = results.length - successCount;
