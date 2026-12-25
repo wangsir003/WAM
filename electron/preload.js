@@ -59,9 +59,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   deviceScreenshot: (deviceId, projectName) =>
     ipcRenderer.invoke('device-screenshot', { deviceId, projectName }),
-  startLogcat: (deviceId, packageName) =>
-    ipcRenderer.invoke('start-logcat', { deviceId, packageName }),
-  stopLogcat: () => ipcRenderer.invoke('stop-logcat'),
+  startLogcat: (options) => ipcRenderer.invoke('start-logcat', options),
+  stopLogcat: (id) => ipcRenderer.invoke('stop-logcat', id),
 
   // Claude AI
   openClaude: (projectPath) => ipcRenderer.invoke('open-claude', projectPath),
@@ -70,12 +69,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 抓取日志
   selectLogSavePath: (projectName) => ipcRenderer.invoke('select-log-save-path', projectName),
   getInstalledApps: (deviceId) => ipcRenderer.invoke('get-installed-apps', deviceId),
-  startCaptureLog: (packageName, deviceId, savePath) =>
-    ipcRenderer.invoke('start-capture-log', { packageName, deviceId, savePath }),
-  stopCaptureLog: () => ipcRenderer.invoke('stop-capture-log'),
+  startCaptureLog: (options) => ipcRenderer.invoke('start-capture-log', options),
+  stopCaptureLog: (id) => ipcRenderer.invoke('stop-capture-log', id),
   openLogFile: (filePath) => ipcRenderer.invoke('open-log-file', filePath),
-  onCaptureLogComplete: (callback) => {
-    ipcRenderer.on('capture-log-complete', (event, data) => callback(data));
+  onLogSessionEnded: (callback) => {
+    const listener = (_, data) => callback(data);
+    ipcRenderer.on('log-session-ended', listener);
+    return () => ipcRenderer.removeListener('log-session-ended', listener);
   },
 
   // 日志监听

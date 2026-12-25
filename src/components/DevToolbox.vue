@@ -1,209 +1,125 @@
 <template>
-  <a-card title="开发者工具箱" class="dev-tools-card">
-    <a-space direction="vertical" size="large" style="width: 100%">
-      <!-- Release 编译 -->
-      <div class="tool-section">
-        <h4>Release 编译</h4>
-        <div v-if="projectPath" class="release-project-info">
-          <div class="release-info-field">
-            <span>当前分支</span>
-            <a-tag>{{ releaseInfo?.branch || (loadingReleaseInfo ? '读取中…' : '无 Git 分支') }}</a-tag>
-          </div>
-          <div class="release-info-field">
-            <span>Release 签名</span>
-            <a-tag v-if="!releaseSigningVariants.length">{{ loadingReleaseInfo ? '检测中…' : '无法确认' }}</a-tag>
-            <template v-else>
-              <a-tag v-for="[variant, signing] in releaseSigningVariants" :key="variant" :color="signingStates[signing].color">
-                {{ releaseSigningVariants.length > 1 ? `${variant} · ` : '' }}{{ signingStates[signing].label }}
-              </a-tag>
-            </template>
-          </div>
-          <a-button size="small" title="用 Gradle 重新检测签名配置" :loading="loadingReleaseInfo"
-            :disabled="releaseBusy" @click="refreshReleaseProject(true)">刷新</a-button>
-        </div>
-        <div class="release-actions">
-          <a-button
-            type="primary"
-            danger
-            :icon="h(RocketOutlined)"
-            :loading="releaseAction === 'build'"
-            :disabled="!projectPath || releaseBusy"
-            @click="buildRelease(false)"
-            size="large"
-          >
-            一键 Release 打包
-          </a-button>
-          <a-button
-            type="primary"
-            :loading="releaseAction === 'build-install'"
-            :disabled="!projectPath || !hasSelectedDevices || releaseBusy"
-            @click="buildRelease(true)"
-            size="large"
-          >
-            Release 打包、安装并启动{{ hasSelectedDevices ? `（${projectStore.selectedDevices.length} 台）` : '' }}
-          </a-button>
-        </div>
-        <a-alert
-          v-if="visibleReleaseResult"
-          class="release-result"
-          :type="visibleReleaseResult.apks.every(apk => ['matched', 'signed'].includes(apk.signing)) ? 'success' : 'warning'"
-          message="Release 打包完成"
-          show-icon
-        >
-          <template #description>
-            <div class="release-apk-path">打包分支 {{ visibleReleaseResult.branch || '无 Git 分支' }}</div>
-            <div v-for="apk in visibleReleaseResult.apks" :key="apk.path" class="release-artifact">
-              <div class="release-apk-path">{{ apk.path }}</div>
-              <div class="apk-signature">
-                <a-tag :color="signingStates[apk.signing].color">
-                  {{ signingStates[apk.signing].label }}
-                  <template v-if="apk.verification.store"> · {{ apk.verification.store }}</template>
-                </a-tag>
-                <details v-if="apk.verification.sha256">
-                  <summary>证书指纹</summary>
-                  <div>SHA-256 {{ apk.verification.sha256 }}</div>
-                  <div v-if="apk.signing === 'mismatch'">预期 SHA-256 {{ apk.verification.expectedSha256 }}</div>
-                </details>
-              </div>
-              <div v-if="apk.verification.reason" class="release-apk-path">{{ apk.verification.reason }}</div>
-              <a-space wrap>
-                <a-button size="small" @click="showReleaseApk(apk.path)">在资源管理器中打开</a-button>
-                <a-button size="small" @click="copyReleaseApkPath(apk.path)">复制 APK 路径</a-button>
-                <a-button
-                  type="primary"
-                  size="small"
-                  :disabled="releaseBusy || !hasSelectedDevices || !canInstallReleaseApk(apk)"
-                  :title="hasSelectedDevices ? '安装到已选设备并启动应用' : '请先选择设备'"
-                  @click="installReleaseApk(apk)"
-                >
-                  安装{{ hasSelectedDevices ? `（${projectStore.selectedDevices.length} 台）` : '' }}
-                </a-button>
-              </a-space>
-            </div>
-            <a-alert
-              v-if="visibleReleaseResult.installMessage"
-              class="release-result"
-              :type="visibleReleaseResult.installMessage.type"
-              :message="visibleReleaseResult.installMessage.text"
-              show-icon
-            />
-          </template>
-        </a-alert>
+  <section class="dev-tools-card ws-panel">
+    <header class="ws-header">
+      <h2 class="ws-heading"><InboxOutlined />Release 打包</h2>
+      <div class="ws-actions">
+        <a-button v-if="projectPath" type="text" size="small" title="用 Gradle 重新检测签名配置"
+          :loading="loadingReleaseInfo" :icon="h(ReloadOutlined)" :disabled="releaseBusy" @click="refreshReleaseProject(true)">刷新配置</a-button>
       </div>
-
-      <a-divider />
-
-      <!-- 批量操作 -->
-      <div class="tool-section">
-        <h4>批量快捷操作</h4>
-        <a-typography-text type="secondary" style="display: block; margin-bottom: 12px">
-          对所有选中的设备执行操作
-        </a-typography-text>
-        <a-space wrap>
-          <a-button
-            :icon="h(CameraOutlined)"
-            :disabled="!hasSelectedDevices"
-            @click="batchScreenshot"
-          >
-            批量截屏
-          </a-button>
-          <a-button
-            :icon="h(ClearOutlined)"
-            :disabled="!hasSelectedDevicesAndPackage"
-            @click="() => batchOperation('clear')"
-          >
-            清理缓存
-          </a-button>
-          <a-button
-            :icon="h(CloseCircleOutlined)"
-            :disabled="!hasSelectedDevicesAndPackage"
-            @click="() => batchOperation('stop')"
-          >
-            强杀应用
-          </a-button>
-          <a-button
-            danger
-            :icon="h(DeleteOutlined)"
-            :disabled="!hasSelectedDevicesAndPackage"
-            @click="() => batchOperation('uninstall')"
-          >
-            卸载应用
-          </a-button>
-        </a-space>
-      </div>
-
-      <a-divider />
-
-      <!-- Logcat 监控 -->
-      <div class="tool-section">
-        <h4>
-          <BugOutlined /> Logcat 实时监控
-        </h4>
-        <a-space>
-          <a-select
-            v-model:value="selectedLogcatDevice"
-            placeholder="选择监控设备"
-            style="width: 200px"
-            :disabled="logcatRunning"
-          >
-            <a-select-option
-              v-for="device in projectStore.devices"
-              :key="device.id"
-              :value="device.id"
-            >
-              {{ device.model }} ({{ device.id }})
-            </a-select-option>
-          </a-select>
-
-          <a-button
-            v-if="!logcatRunning"
-            type="primary"
-            :icon="h(PlayCircleOutlined)"
-            :disabled="!selectedLogcatDevice"
-            @click="startLogcat"
-          >
-            开启监控
-          </a-button>
-          <a-button
-            v-else
-            danger
-            :icon="h(PauseCircleOutlined)"
-            @click="stopLogcat"
-          >
-            停止监控
-          </a-button>
-
-          <a-tag v-if="logcatRunning" color="success">
-            <span style="display: inline-flex; align-items: center; gap: 4px">
-              <span class="blinking-dot"></span>
-              监控中
+    </header>
+    <div class="tool-section">
+      <div class="tool-line">
+        <div class="release-project-info">
+          <div v-if="projectPath" class="release-meta">
+            <span class="branch ws-truncate" :title="releaseInfo?.branch"><BranchesOutlined /> {{ releaseInfo?.branch || (loadingReleaseInfo ? '读取中…' : '无 Git 分支') }}</span>
+            <span v-if="!releaseSigningVariants.length" class="ws-subtle">{{ loadingReleaseInfo ? '读取中…' : '无法确认签名' }}</span>
+            <span v-for="[variant, signing] in releaseSigningVariants" :key="variant" class="ws-status"
+              :class="signingStates[signing]?.color">
+              <SafetyCertificateOutlined />{{ releaseSigningVariants.length > 1 ? variant + ' · ' : '' }}{{ signingStates[signing]?.label }}
             </span>
-          </a-tag>
-        </a-space>
-        <a-typography-text type="secondary" style="display: block; margin-top: 8px">
-          自动高亮 Exception、Crash 等关键错误
-        </a-typography-text>
+          </div>
+          <span v-else class="ws-subtle">选择 Android 项目后可打包</span>
+        </div>
+        <div class="ws-actions release-actions">
+          <a-button title="一键 Release 打包" :loading="releaseAction === 'build'"
+            :disabled="!projectPath || releaseBusy" @click="buildRelease(false)">仅打包</a-button>
+          <a-button type="primary" :icon="h(RocketOutlined)" :loading="releaseAction === 'build-install'"
+            :disabled="!projectPath || !hasSelectedDevices || releaseBusy" @click="buildRelease(true)">
+            打包、安装并启动{{ hasSelectedDevices ? `（${projectStore.selectedDevices.length} 台）` : '' }}
+          </a-button>
+        </div>
       </div>
-    </a-space>
-  </a-card>
+      <div v-if="visibleReleaseResult" class="release-result">
+        <div class="result-heading">
+          <strong><CheckCircleFilled class="success" /> Release 打包完成</strong>
+          <span class="branch"><BranchesOutlined /> {{ visibleReleaseResult.branch || '无 Git 分支' }}</span>
+        </div>
+        <div v-for="apk in visibleReleaseResult.apks" :key="apk.path" class="release-artifact">
+          <div class="file-info">
+            <strong>{{ apk.path.split(/[\\/]/).pop() }}</strong>
+            <span class="release-apk-path">{{ apk.path }}</span>
+          </div>
+          <div class="ws-actions file-actions">
+            <a-button size="small" type="text" :icon="h(FolderOpenOutlined)" title="在资源管理器中打开" @click="showReleaseApk(apk.path)">打开目录</a-button>
+            <a-button size="small" type="text" :icon="h(CopyOutlined)" @click="copyReleaseApkPath(apk.path)">复制路径</a-button>
+            <div class="install-actions">
+              <a-button size="small" :icon="h(WifiOutlined)" :disabled="releaseBusy" title="按序号无线连接多台机器人"
+                @click="openMultiConnect">多连</a-button>
+              <a-button type="primary" size="small" :icon="h(DownloadOutlined)"
+                :disabled="releaseBusy || !hasSelectedDevices || !canInstallReleaseApk(apk)"
+                :title="hasSelectedDevices ? '安装到已选设备并启动应用' : '请先选择设备'" @click="installReleaseApk(apk)">
+                安装{{ hasSelectedDevices ? `（${projectStore.selectedDevices.length} 台）` : '' }}
+              </a-button>
+            </div>
+          </div>
+          <div class="apk-signature">
+            <span class="ws-status" :class="signingStates[apk.signing]?.color">
+              <SafetyCertificateOutlined />{{ signingStates[apk.signing]?.label }}{{ apk.verification.store ? ' · ' + apk.verification.store : '' }}
+            </span>
+            <details v-if="apk.verification.sha256">
+              <summary>证书指纹</summary>
+              <div>SHA-256 {{ apk.verification.sha256 }}</div>
+              <div v-if="apk.signing === 'mismatch'">预期 SHA-256 {{ apk.verification.expectedSha256 }}</div>
+            </details>
+          </div>
+          <div v-if="apk.verification.reason" class="warning">{{ apk.verification.reason }}</div>
+        </div>
+        <div v-if="visibleReleaseResult.installMessage" class="install-result" role="status" :class="visibleReleaseResult.installMessage.type">
+          <CheckCircleFilled v-if="visibleReleaseResult.installMessage.type === 'success'" />
+          <InfoCircleOutlined v-else />
+          {{ visibleReleaseResult.installMessage.text }}
+        </div>
+      </div>
+    </div>
+
+  </section>
+
+  <section class="ws-panel logcat-section tool-line">
+      <div>
+        <h2 class="ws-heading"><CodeOutlined />Logcat 实时监控</h2>
+        <span v-if="monitor" class="ws-status success"><i class="ws-dot" />{{ monitor.starting ? '连接中' : '监控中' }} · {{ monitor.packageName }}</span>
+      </div>
+      <div class="ws-actions log-controls">
+        <a-select v-model:value="selectedLogcatDevice" placeholder="选择监控设备" :disabled="!!monitor"
+          :dropdown-match-select-width="false" aria-label="选择监控设备">
+          <a-select-option v-for="device in projectStore.devices" :key="device.id" :value="device.id">
+            {{ device.model }} ({{ device.id }})
+          </a-select-option>
+        </a-select>
+        <a-button v-if="!monitor" :icon="h(PlayCircleOutlined)" :disabled="!selectedLogcatDevice" @click="startLogcat">开启监控</a-button>
+        <a-button v-else danger :loading="monitor.stopping" :icon="h(PauseCircleOutlined)" @click="logs.stop('monitor')">停止监控</a-button>
+      </div>
+  </section>
 </template>
 
 <script setup>
 import { ref, computed, h, watch } from 'vue';
-import { message, Modal } from 'ant-design-vue';
+import { message } from 'ant-design-vue';
 import {
-  RocketOutlined,
-  CameraOutlined,
-  ClearOutlined,
-  CloseCircleOutlined,
-  DeleteOutlined,
-  BugOutlined,
+  RocketOutlined, WifiOutlined,
+  CodeOutlined, ReloadOutlined, BranchesOutlined, CheckCircleFilled, InfoCircleOutlined,
+  SafetyCertificateOutlined, InboxOutlined, DownloadOutlined, CopyOutlined, FolderOpenOutlined,
   PlayCircleOutlined,
   PauseCircleOutlined
 } from '@ant-design/icons-vue';
+import { useDeviceLogs } from '@/stores/deviceLogs';
 import { useProjectStore } from '@/stores/project';
 
 const projectStore = useProjectStore();
+const multiConnectOpen = defineModel('multiConnectOpen', { type: Boolean, default: false });
+let multiConnectTrigger;
+
+function openMultiConnect(event) {
+  multiConnectTrigger = event.currentTarget;
+  multiConnectOpen.value = true;
+}
+
+// 设备列表增高时，让用户回到发起多连的 APK，后台连接完成时不打断其他操作。
+watch(multiConnectOpen, open => {
+  if (open || !multiConnectTrigger) return;
+  multiConnectTrigger.scrollIntoView({ block: 'nearest' });
+  multiConnectTrigger = null;
+}, { flush: 'post' });
 
 // 状态
 const releaseAction = ref(null);
@@ -212,7 +128,17 @@ const releaseInfo = ref(null);
 const loadingReleaseInfo = ref(false);
 const releaseResult = ref(null);
 const selectedLogcatDevice = ref(null);
-const logcatRunning = ref(false);
+const logs = useDeviceLogs();
+const monitor = computed(() => logs.active.monitor);
+watch(monitor, session => {
+  if (session) selectedLogcatDevice.value = session.deviceId;
+}, { immediate: true });
+
+watch(() => [projectStore.devices, projectStore.selectedDevices.slice(), monitor.value], ([devices, selected, active]) => {
+  if (active || devices.some(device => device.id === selectedLogcatDevice.value)) return;
+  selectedLogcatDevice.value = devices.find(device => selected.includes(device.id))?.id
+    ?? (devices.length === 1 ? devices[0].id : undefined);
+}, { immediate: true });
 
 // 计算属性
 const projectPath = computed(() => projectStore.selectedProject?.isApkOnly ? null : projectStore.selectedProject?.path);
@@ -233,9 +159,6 @@ const signingStates = {
   unknown: { label: '无法确认签名', color: 'default' }
 };
 const hasSelectedDevices = computed(() => projectStore.selectedDevices.length > 0);
-const hasSelectedDevicesAndPackage = computed(() => {
-  return hasSelectedDevices.value && projectStore.selectedProject?.packageName;
-});
 
 let releaseInfoRequest = 0;
 async function refreshReleaseProject(refresh = false) {
@@ -325,7 +248,7 @@ async function installReleaseApk(apk, devices = [...projectStore.selectedDevices
   result.installMessage = { type: 'info', text: `正在 ${devices.length} 台设备上安装并启动应用…` };
 
   try {
-    const outcomes = await window.electronAPI.installApk(apk.path, devices, true, apk.packageName);
+    const outcomes = await projectStore.installApk(apk.path, devices, apk.packageName);
     const installFailed = outcomes.filter(device => !device.success).map(device => device.deviceId);
     const launchFailed = outcomes.filter(device => device.success && !device.launched).map(device => device.deviceId);
     const launched = outcomes.filter(device => device.launched).length;
@@ -357,68 +280,6 @@ async function copyReleaseApkPath(apkPath) {
   }
 }
 
-// 批量截屏
-async function batchScreenshot() {
-  if (!hasSelectedDevices.value) {
-    message.warning('请先选择至少一个设备');
-    return;
-  }
-
-  const projectName = projectStore.selectedProject?.customName || 'screenshot';
-  const devices = projectStore.selectedDevices;
-
-  message.loading({ content: `正在对 ${devices.length} 个设备截屏...`, key: 'screenshot' });
-
-  let successCount = 0;
-
-  for (const deviceId of devices) {
-    try {
-      const result = await window.electronAPI.deviceScreenshot(deviceId, projectName);
-      if (result.success) {
-        successCount++;
-      }
-    } catch (error) {
-      console.error('截屏失败:', error);
-    }
-  }
-
-  message.success({
-    content: `截屏完成！成功 ${successCount}/${devices.length} 个设备，已保存到桌面`,
-    key: 'screenshot',
-    duration: 3
-  });
-}
-
-// 批量操作
-function batchOperation(operation) {
-  const operationNames = {
-    clear: '清理缓存',
-    stop: '强杀应用',
-    uninstall: '卸载应用'
-  };
-
-  Modal.confirm({
-    title: `确认${operationNames[operation]}`,
-    content: `确定要对选中的 ${projectStore.selectedDevices.length} 个设备执行"${operationNames[operation]}"操作吗？`,
-    okText: '确认',
-    cancelText: '取消',
-    onOk: async () => {
-      try {
-        const result = await window.electronAPI.appOperation(
-          operation,
-          projectStore.selectedProject.packageName,
-          projectStore.selectedDevices
-        );
-
-        const successCount = result.filter(r => r.success).length;
-        message.success(`操作完成，${successCount} 个设备成功`);
-      } catch (error) {
-        message.error('操作失败: ' + error.message);
-      }
-    }
-  });
-}
-
 // 开启 Logcat
 async function startLogcat() {
   if (!selectedLogcatDevice.value) {
@@ -431,131 +292,86 @@ async function startLogcat() {
     return;
   }
 
-  projectStore.setRunning(true); // 显示日志区
-
-  try {
-    const result = await window.electronAPI.startLogcat(
-      selectedLogcatDevice.value,
-      projectStore.selectedProject.packageName
-    );
-
-    if (result.success) {
-      logcatRunning.value = true;
-      message.success('Logcat 监控已开启');
-    } else {
-      message.error('启动失败: ' + result.error);
-      projectStore.setRunning(false);
-    }
-  } catch (error) {
-    message.error('操作失败: ' + error.message);
-    projectStore.setRunning(false);
-  }
-}
-
-// 停止 Logcat
-async function stopLogcat() {
-  try {
-    await window.electronAPI.stopLogcat();
-    logcatRunning.value = false;
-    message.info('Logcat 监控已停止');
-  } catch (error) {
-    message.error('操作失败: ' + error.message);
-  }
+  await logs.start('monitor', {
+    deviceId: selectedLogcatDevice.value,
+    packageName: projectStore.selectedProject.packageName
+  });
 }
 </script>
 
 <style scoped>
-.dev-tools-card {
-  margin-bottom: 16px;
-}
-
-.tool-section h4 {
-  margin-bottom: 12px;
-  color: rgba(255, 255, 255, 0.85);
-  font-weight: 600;
-  font-size: 14px;
-}
-
-:global(.ant-theme-dark) .tool-section h4 {
-  color: rgba(255, 255, 255, 0.95);
-}
-
-.release-result {
-  margin-top: 12px;
-}
-
-.release-project-info,
-.release-info-field,
-.release-actions {
+.tool-section { padding: 16px var(--ws-pad); overflow-wrap: anywhere; }
+.tool-section + .tool-section { border-top: 1px solid var(--ws-line); }
+.tool-line, .result-heading {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
+  gap: 12px;
 }
-
-.release-project-info {
-  gap: 8px 16px;
-  margin-bottom: 12px;
+.result-heading strong, .file-info strong {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--ws-title);
+  margin: 0;
 }
-
-.release-info-field {
-  gap: 6px;
-  min-width: 0;
+.release-project-info { min-width: 0; flex: 1 1 305px; }
+.release-meta { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; }
+.release-actions { flex: 0 1 auto; }
+.release-actions .ant-btn { min-width: 118px; height: 34px; }
+.logcat-section { padding: 16px var(--ws-pad); }
+.logcat-section .ws-status { margin-top: 6px; overflow-wrap: anywhere; }
+.logcat-section > div:first-child { min-width: 0; }
+.branch { font: 12px/1.5 var(--ws-mono); color: var(--ws-muted); }
+.release-result {
+  margin-top: 16px;
+  background: var(--ws-field);
+  border-radius: 9px;
+  padding: 12px 15px;
+  font-size: 13px;
 }
-
-.release-info-field :deep(.ant-tag) {
-  max-width: 100%;
-  margin-inline-end: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
+.result-heading { gap: 4px 12px; }
+.result-heading strong { font-size: 13px; }
+.release-artifact {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 16px;
+  padding-top: 10px;
+  margin-top: 10px;
+  border-top: 1px solid var(--ws-line);
 }
-
-.release-actions {
-  gap: 8px;
-}
-
-.release-artifact + .release-artifact {
-  margin-top: 12px;
-}
-
-.apk-signature {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin: 8px 0;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-
-.apk-signature :deep(.ant-tag) {
-  max-width: 100%;
-  white-space: normal;
-}
-
-.apk-signature details { min-width: 0; font-size: 12px; }
-.apk-signature summary { cursor: pointer; color: #4096ff; }
-
+.file-info, .apk-signature { user-select: text; }
 .release-apk-path {
-  margin-bottom: 8px;
-  overflow-wrap: anywhere;
-  user-select: text;
+  display: block;
+  color: var(--ws-muted);
+  font: 12px/1.6 var(--ws-mono);
+  margin-top: 2px;
 }
+.file-actions { gap: 4px; }
+.install-actions { display: flex; gap: 8px; margin-left: auto; }
+.install-actions .ant-btn { scroll-margin-block: 24px; }
+.apk-signature, .release-artifact .warning { grid-column: 1 / -1; }
+.apk-signature { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
+.apk-signature summary { cursor: pointer; color: var(--ws-accent); }
+.install-result { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--ws-line); }
+.install-result .anticon, .result-heading .anticon { margin-right: 4px; }
+.log-controls { flex: 1 1 320px; max-width: 394px; flex-wrap: nowrap; }
+.log-controls .ant-select { flex: 1; min-width: 0; }
 
-.blinking-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #52c41a;
-  animation: blink 1.5s infinite;
+@container workspace (max-width: 720px) {
+  .release-artifact { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .file-actions { order: 1; margin-left: -8px; }
+  .release-actions { width: 100%; display: grid; grid-template-columns: 1fr 1.5fr; }
+  .release-project-info { flex-basis: 100%; }
+  .log-controls { flex-basis: 276px; }
+  .log-controls { max-width: none; }
+  .release-result { padding: 12px; }
+  .tool-section { padding-block: 14px; }
 }
-
-@keyframes blink {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.3;
-  }
+@container workspace (max-width: 490px) {
+  .release-actions { grid-template-columns: minmax(82px, 1fr) 2fr; }
+  .release-actions .ant-btn { min-width: 0; }
+  .log-controls { flex-basis: 100%; }
 }
 </style>

@@ -1,239 +1,111 @@
 <template>
-  <a-card class="project-detail-card">
-    <template #title>
-      <div v-if="project" style="display: flex; align-items: center; gap: 8px; cursor: pointer;" @click="detailExpanded = !detailExpanded">
-        <span style="font-weight: 600;">{{ project.appName || project.customName }}</span>
-        <DownOutlined v-if="!detailExpanded" style="font-size: 12px;" />
-        <UpOutlined v-else style="font-size: 12px;" />
-        <span style="color: rgba(0, 0, 0, 0.45); font-weight: 400;">- 项目详情</span>
-      </div>
-      <div v-else style="display: flex; align-items: center; gap: 8px;">
-        <AppstoreOutlined style="color: #1890ff;" />
-        <span style="font-weight: 600;">项目功能</span>
-        <span style="color: rgba(0, 0, 0, 0.45); font-weight: 400;">- 未选择项目</span>
-      </div>
-    </template>
+  <section class="project-detail-card ws-panel">
+    <div class="project-grid">
+      <button class="identity" :disabled="!project" :aria-expanded="detailExpanded"
+        :title="project ? '展开或收起项目详情' : ''" @click="detailExpanded = !detailExpanded">
+        <span v-if="project?.appIcon" class="app-symbol with-icon"><img :src="project.appIcon" alt="" /></span>
+        <span v-else class="app-symbol"><AndroidFilled /></span>
+        <span class="headline">
+          <span class="project-name">
+            <strong class="ws-truncate">{{ project?.appName || project?.customName || project?.name || '未选择项目' }}</strong>
+            <DownOutlined v-if="project" :class="{ rotated: detailExpanded }" />
+          </span>
+          <span class="project-subtitle ws-truncate" :title="project?.packageName || project?.path">
+            {{ project ? project.packageName || project.path : '选择左侧项目，或直接安装 APK' }}
+          </span>
+        </span>
+      </button>
 
-    <template #extra>
-      <a-space>
-        <!-- 运行按钮 - 绿色实心三角形 -->
-        <a-tooltip title="运行项目 (Build & Install & Launch)">
-          <a-button
-            v-if="project && !project.isApkOnly"
-            type="text"
-            :class="['icon-run-button', { 'disabled': !project || !hasSelectedDevices || building }]"
-            :loading="building"
-            @click="buildAndInstall"
-            :disabled="!project || !hasSelectedDevices"
-            size="large"
-          >
-            <template #icon>
-              <svg class="run-icon-triangle" width="29" height="29" viewBox="0 0 20 20">
-                <path d="M 14 4 L 14 16 L 4 10 Z" stroke-linejoin="round" stroke-linecap="round" />
-              </svg>
-            </template>
-          </a-button>
-        </a-tooltip>
-
-        <!-- 停止按钮 - 红色实心圆角方形 -->
-        <a-tooltip title="停止应用">
-          <a-button
-            type="text"
-            :class="['icon-stop-button', { 'disabled': !project || !project.packageName || !hasSelectedDevices }]"
-            :disabled="!project || !project.packageName || !hasSelectedDevices"
-            @click="stopApp"
-            size="large"
-          >
-            <template #icon>
-              <div class="stop-icon-square"></div>
-            </template>
-          </a-button>
-        </a-tooltip>
-        <a-button
-          :icon="h(UploadOutlined)"
-          :loading="installing"
-          @click="selectAndInstallApk"
-          :disabled="!hasSelectedDevices"
-        >
-          APK
+      <div class="ws-actions shortcuts">
+        <a-button type="text" class="tree-view-btn" title="查看类结构" aria-label="查看类结构"
+          :disabled="!project || project.isApkOnly" :icon="h(ApartmentOutlined)" @click="openClassTree" />
+        <a-button type="text" class="git-view-btn" title="Git 更改、提交树和终端"
+          :disabled="!hasGit" :icon="h(BranchesOutlined)" @click="openGitPanel">Git</a-button>
+        <a-button type="text" class="claude-ai-btn" title="打开 Claude AI" :disabled="!project" @click="openClaude">
+          <img src="@/assets/claude-icon.png" alt="Claude AI" />
         </a-button>
-        <a-button
-          :icon="h(FileTextOutlined)"
-          :loading="capturingLog"
-          @click="captureLog"
-          :disabled="!hasSelectedDevices"
-        >
-          抓取日志
+        <a-button type="text" class="codex-btn" title="打开 Codex" @click="openCodeX">
+          <img src="@/assets/codex-icon.png" alt="Codex" />
         </a-button>
-        <a-tooltip :title="project?.isApkOnly ? 'APK 项目不支持查看类结构' : '查看类结构'">
-          <div class="tree-view-btn" @click="openClassTree" :class="{ 'disabled': !project || project?.isApkOnly }">
-            <ApartmentOutlined class="tree-view-icon" />
-          </div>
-        </a-tooltip>
-        <a-tooltip :title="hasGit ? 'Git 更改与提交树' : '项目未关联 Git 仓库'">
-          <div class="git-view-btn" @click="openGitPanel" :class="{ disabled: !hasGit }">
-            <GitlabOutlined class="git-view-icon" />
-          </div>
-        </a-tooltip>
-        <a-tooltip title="打开 Claude AI">
-          <div class="claude-ai-btn" @click="openClaude" :class="{ 'disabled': !project }">
-            <img src="@/assets/claude-icon.png" alt="Claude AI" class="claude-ai-icon" />
-          </div>
-        </a-tooltip>
-        <a-tooltip title="打开 CodeX">
-          <div class="codex-btn" @click="openCodeX">
-            <img src="@/assets/codex-icon.png" alt="CodeX" class="codex-icon" />
-          </div>
-        </a-tooltip>
-      </a-space>
-    </template>
-
-    <!-- 可展开/收起的详情内容 -->
-    <div v-if="project" v-show="detailExpanded">
-      <a-descriptions :column="2" size="small" bordered>
-        <a-descriptions-item label="项目路径">
-          <a-space>
-            <span>{{ project.path }}</span>
-            <a-tooltip title="复制路径">
-              <a-button
-                type="text"
-                size="small"
-                :icon="h(CopyOutlined)"
-                @click="copyToClipboard(project.path)"
-              />
-            </a-tooltip>
-            <a-tooltip title="打开文件夹">
-              <a-button
-                type="text"
-                size="small"
-                :icon="h(FolderOpenOutlined)"
-                @click="openFolder"
-              />
-            </a-tooltip>
-          </a-space>
-        </a-descriptions-item>
-
-        <a-descriptions-item label="包名">
-          <a-space v-if="project.packageName">
-            <span>{{ project.packageName }}</span>
-            <a-tooltip title="复制包名">
-              <a-button
-                type="text"
-                size="small"
-                :icon="h(CopyOutlined)"
-                @click="copyToClipboard(project.packageName)"
-              />
-            </a-tooltip>
-          </a-space>
-          <a-tag v-else color="warning">未识别</a-tag>
-        </a-descriptions-item>
-
-        <a-descriptions-item v-if="project.gitBranch" label="当前分支" :span="project.gitRemote ? 2 : 2">
-          <a-tag color="blue">
-            <BranchesOutlined />
-            {{ project.gitBranch }}
-          </a-tag>
-        </a-descriptions-item>
-
-        <a-descriptions-item v-if="project.gitRemote" label="Git 远程地址" :span="2">
-          <a-space>
-            <span class="git-remote">{{ project.gitRemote }}</span>
-            <a-tooltip title="复制地址">
-              <a-button
-                type="text"
-                size="small"
-                :icon="h(CopyOutlined)"
-                @click="copyToClipboard(project.gitRemote)"
-              />
-            </a-tooltip>
-          </a-space>
-        </a-descriptions-item>
-      </a-descriptions>
-
-      <a-divider>应用管理</a-divider>
+      </div>
+      <div class="ws-actions run-actions">
+        <div class="run-group">
+          <a-button v-if="project && !project.isApkOnly" class="icon-run-button" title="编译、安装并启动"
+            :icon="h(CaretRightFilled)" :loading="building" :disabled="!hasSelectedDevices" @click="buildAndInstall">运行</a-button>
+          <a-button class="icon-stop-button" title="停止应用" aria-label="停止应用"
+            :disabled="!canManage" @click="stopApp">
+            <template #icon><i class="stop-square" /></template>
+          </a-button>
+        </div>
+        <a-button type="text" :icon="h(UploadOutlined)" title="安装 APK 并启动应用" :loading="installing"
+          :disabled="!hasSelectedDevices" @click="selectAndInstallApk">安装 APK</a-button>
+        <a-button type="text" v-if="project" :icon="h(PlayCircleOutlined)" :loading="launching" :disabled="!canLaunch"
+          title="启动设备上已安装的应用" @click="launchApp">启动应用</a-button>
+        <a-button type="text" v-if="!capture" :icon="h(FileTextOutlined)" :disabled="!hasSelectedDevices" @click="captureLog">抓取日志</a-button>
+        <a-button v-else danger :loading="capture.stopping" @click="logs.stop('capture')">停止抓取</a-button>
+        <a-dropdown v-if="project" :trigger="['click']" placement="bottomRight">
+          <a-button type="text" class="manage-app" title="管理已选设备上的应用" aria-label="更多应用操作">
+            更多 <DownOutlined />
+          </a-button>
+          <template #overlay>
+            <a-menu @click="performAppOperation($event.key)">
+              <a-menu-item key="clear" :disabled="!canManage"><ClearOutlined /> 清理缓存</a-menu-item>
+              <a-menu-item key="stop" :disabled="!canManage"><CloseCircleOutlined /> 强杀应用</a-menu-item>
+              <a-menu-divider />
+              <a-menu-item key="uninstall" danger :disabled="!canManage"><DeleteOutlined /> 卸载应用</a-menu-item>
+            </a-menu>
+          </template>
+        </a-dropdown>
+      </div>
     </div>
 
-    <!-- 未选择项目时的提示 -->
-    <div v-else class="no-project-tip">
-      <a-empty
-        description="请从左侧选择一个项目以查看详情和使用项目相关功能"
-        :image="Empty.PRESENTED_IMAGE_SIMPLE"
-      />
+    <div v-if="capture" class="capture-state">
+      <span class="ws-dot"></span>
+      <span class="ws-truncate" :title="capture.savePath">{{ capture.starting ? '准备抓取' : '正在抓取' }} · {{ capture.packageName }} · {{ capture.deviceId }}</span>
+      <span>{{ logs.clock }} / 03:00</span>
     </div>
-
-    <a-space v-if="project" wrap>
-      <a-button
-        :icon="h(PlayCircleFilled)"
-        :loading="launching"
-        :disabled="!canLaunch"
-        @click="launchApp"
-      >
-        启动应用
-      </a-button>
-      <a-button
-        :icon="h(ClearOutlined)"
-        :disabled="!project.packageName || !hasSelectedDevices"
-        @click="performAppOperation('clear')"
-      >
-        清理缓存
-      </a-button>
-      <a-button
-        :icon="h(CloseCircleOutlined)"
-        :disabled="!project.packageName || !hasSelectedDevices"
-        @click="performAppOperation('stop')"
-      >
-        强杀应用
-      </a-button>
-      <a-button
-        danger
-        :icon="h(DeleteOutlined)"
-        :disabled="!project.packageName || !hasSelectedDevices"
-        @click="performAppOperation('uninstall')"
-      >
-        卸载应用
-      </a-button>
-    </a-space>
-  </a-card>
+    <div v-if="project && detailExpanded" class="project-info">
+      <div v-for="row in details" :key="row.label">
+        <span class="ws-subtle">{{ row.label }}</span>
+        <span class="value">{{ row.value || '未识别' }}</span>
+        <a-button v-if="row.value" type="text" size="small" :title="'复制' + row.label" :icon="h(CopyOutlined)" @click="copyToClipboard(row.value)" />
+        <a-button v-if="row.folder" type="text" size="small" title="打开文件夹" :icon="h(FolderOpenOutlined)" @click="openFolder" />
+      </div>
+    </div>
+  </section>
 </template>
 
 <script setup>
 import { ref, computed, h } from 'vue';
-import { message, Modal, Empty } from 'ant-design-vue';
+import { message, Modal } from 'ant-design-vue';
 import {
-  ThunderboltOutlined,
-  UploadOutlined,
-  CopyOutlined,
-  FolderOpenOutlined,
-  BranchesOutlined,
-  ClearOutlined,
-  CloseCircleOutlined,
-  DeleteOutlined,
-  DownOutlined,
-  UpOutlined,
-  PoweroffOutlined,
-  RobotOutlined,
-  FileTextOutlined,
-  AppstoreOutlined,
-  FolderOutlined,
-  ApartmentOutlined,
-  PlayCircleFilled,
-  StopOutlined,
-  GitlabOutlined,
+  UploadOutlined, CopyOutlined, FolderOpenOutlined, BranchesOutlined, ClearOutlined, CloseCircleOutlined,
+  DeleteOutlined, DownOutlined, FileTextOutlined, ApartmentOutlined, PlayCircleOutlined, AndroidFilled,
   CaretRightFilled
 } from '@ant-design/icons-vue';
+import { useDeviceLogs } from '@/stores/deviceLogs';
 import { useProjectStore } from '@/stores/project';
 
 const projectStore = useProjectStore();
 const building = ref(false);
 const installing = ref(false);
 const launching = ref(false);
-const capturingLog = ref(false);
+const logs = useDeviceLogs();
+const capture = computed(() => logs.active.capture);
 const detailExpanded = ref(false); // 默认收起
 
 const project = computed(() => projectStore.selectedProject);
 const hasGit = computed(() => !!(project.value?.gitBranch || project.value?.gitRemote));
 const hasSelectedDevices = computed(() => projectStore.selectedDevices.length > 0);
 const canLaunch = computed(() => hasSelectedDevices.value && !!(project.value?.packageName || project.value?.isApkOnly));
+
+const canManage = computed(() => !!project.value?.packageName && hasSelectedDevices.value);
+const details = computed(() => [
+  { label: '项目路径', value: project.value.path, folder: true },
+  { label: '应用包名', value: project.value.packageName },
+  { label: 'Git 分支', value: project.value.gitBranch, optional: true },
+  { label: '远程地址', value: project.value.gitRemote, optional: true }
+].filter(row => !row.optional || row.value));
 
 // 复制到剪贴板
 function copyToClipboard(text) {
@@ -268,8 +140,7 @@ async function buildAndInstall() {
       const apkPath = result.apkPath;
       const selectedDeviceIds = [...projectStore.selectedDevices];
 
-      // 自动启动模式：传入 autoLaunch=true 和 packageName
-      await installApkToDevices(apkPath, selectedDeviceIds, true, packageName);
+      await installApkToDevices(apkPath, selectedDeviceIds, packageName);
     } else {
       message.error('编译失败: ' + result.error);
     }
@@ -305,10 +176,10 @@ async function selectAndInstallApk() {
 }
 
 // 安装 APK 到设备
-async function installApkToDevices(apkPath, deviceIds, autoLaunch = false, packageName = null) {
+async function installApkToDevices(apkPath, deviceIds, packageName = null) {
   installing.value = true;
   try {
-    const results = await window.electronAPI.installApk(apkPath, deviceIds, autoLaunch, packageName);
+    const results = await projectStore.installApk(apkPath, deviceIds, packageName);
 
     const successCount = results.filter(r => r.success).length;
     const failCount = results.length - successCount;
@@ -317,11 +188,7 @@ async function installApkToDevices(apkPath, deviceIds, autoLaunch = false, packa
     if (launchFailures.length) {
       message.warning(`安装成功 ${successCount}/${results.length} 台，启动失败：${launchFailures.map(r => r.deviceId).join('、')}`);
     } else if (failCount === 0) {
-      if (autoLaunch) {
-        message.success(`成功安装并启动到 ${successCount} 个设备`);
-      } else {
-        message.success(`成功安装到 ${successCount} 个设备`);
-      }
+      message.success(`成功安装并启动到 ${successCount} 个设备`);
     } else {
       message.warning(`${successCount} 个设备安装成功，${failCount} 个设备失败`);
     }
@@ -424,6 +291,7 @@ async function captureLog() {
     return;
   }
 
+  const deviceId = projectStore.selectedDevices[0];
   let packageName = null;
 
   // 如果有选中的项目，使用项目的包名
@@ -434,7 +302,7 @@ async function captureLog() {
     try {
       const loadingMsg = message.loading('正在获取已安装应用列表...', 0);
 
-      const result = await window.electronAPI.getInstalledApps(projectStore.selectedDevices[0]);
+      const result = await window.electronAPI.getInstalledApps(deviceId);
 
       loadingMsg();
 
@@ -532,104 +400,8 @@ async function captureLog() {
       return;
     }
 
-    capturingLog.value = true;
-
-    // 开始抓取日志
-    const result = await window.electronAPI.startCaptureLog(
-      packageName,
-      projectStore.selectedDevices[0], // 使用第一个选中的设备
-      savePath
-    );
-
-    if (result.success) {
-      // 显示抓取进度对话框
-      let elapsedSeconds = 0;
-      const maxSeconds = 180; // 3分钟
-
-      const modal = Modal.info({
-        title: '日志抓取中',
-        content: h('div', [
-          h('p', `正在抓取应用日志: ${packageName}`),
-          h('p', { style: 'font-size: 24px; font-weight: bold; color: #1890ff; margin: 20px 0;' }, '00:00 / 03:00'),
-          h('p', { style: 'color: #666; font-size: 12px;' }, '最多支持抓取 3 分钟日志')
-        ]),
-        okText: '停止抓取',
-        onOk: async () => {
-          // 用户点击停止
-          await window.electronAPI.stopCaptureLog();
-          capturingLog.value = false;
-          message.success('日志抓取已停止');
-        }
-      });
-
-      // 更新计时器
-      const timer = setInterval(() => {
-        elapsedSeconds++;
-
-        const minutes = Math.floor(elapsedSeconds / 60);
-        const seconds = elapsedSeconds % 60;
-        const totalMinutes = Math.floor(maxSeconds / 60);
-        const totalSeconds = maxSeconds % 60;
-
-        const timeText = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')} / ${String(totalMinutes).padStart(2, '0')}:${String(totalSeconds).padStart(2, '0')}`;
-
-        // 更新对话框内容
-        modal.update({
-          content: h('div', [
-            h('p', `正在抓取应用日志: ${packageName}`),
-            h('p', { style: 'font-size: 24px; font-weight: bold; color: #1890ff; margin: 20px 0;' }, timeText),
-            h('p', { style: 'color: #666; font-size: 12px;' }, '最多支持抓取 3 分钟日志')
-          ])
-        });
-
-        // 到达3分钟自动停止
-        if (elapsedSeconds >= maxSeconds) {
-          clearInterval(timer);
-          window.electronAPI.stopCaptureLog();
-          modal.destroy();
-          capturingLog.value = false;
-
-          message.success('日志抓取完成（已达到3分钟上限）');
-
-          // 询问是否打开日志文件
-          Modal.confirm({
-            title: '日志抓取完成',
-            content: `日志文件已保存到:\n${savePath}`,
-            okText: '打开查看',
-            cancelText: '关闭',
-            onOk: () => {
-              window.electronAPI.openLogFile(savePath);
-            }
-          });
-        }
-      }, 1000);
-
-      // 监听抓取完成事件（用户手动停止或出错）
-      window.electronAPI.onCaptureLogComplete((result) => {
-        clearInterval(timer);
-        modal.destroy();
-        capturingLog.value = false;
-
-        if (result.stopped) {
-          // 用户手动停止
-          Modal.confirm({
-            title: '日志抓取已停止',
-            content: `日志文件已保存到:\n${savePath}`,
-            okText: '打开查看',
-            cancelText: '关闭',
-            onOk: () => {
-              window.electronAPI.openLogFile(savePath);
-            }
-          });
-        }
-      });
-
-    } else {
-      capturingLog.value = false;
-      message.error('启动日志抓取失败: ' + result.error);
-    }
+    await logs.start('capture', { deviceId, packageName, savePath });
   } catch (error) {
-    capturingLog.value = false;
     message.error('抓取日志失败: ' + error.message);
   }
 }
@@ -727,245 +499,90 @@ function openGitPanel() {
 </script>
 
 <style scoped>
-.project-detail-card {
-  margin-bottom: 16px;
+.project-grid {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "identity tools" "run run";
+  padding: 16px var(--ws-pad);
+  gap: 14px 8px;
 }
-
-.git-remote {
-  font-family: 'Courier New', monospace;
-  font-size: 12px;
-  color: #1890ff;
-}
-
-:deep(.ant-descriptions-item-label) {
-  font-weight: 500;
-}
-
-.claude-ai-btn {
-  width: 32px;
-  height: 32px;
-  cursor: pointer;
-  transition: all 0.3s ease;
-  border-radius: 6px;
-  overflow: hidden;
+.app-symbol.with-icon { background: #f0f3f9; }
+.app-symbol img { width: 88%; height: 88%; object-fit: contain; }
+.identity {
+  grid-area: identity;
+  background: none;
+  border: 0;
   display: flex;
+  gap: 12px;
   align-items: center;
-  justify-content: center;
-  background: rgba(102, 126, 234, 0.05);
-  border: 1px solid rgba(102, 126, 234, 0.1);
-  padding: 6px;
+  text-align: left;
+  color: inherit;
+  padding: 0;
+  min-width: 0;
 }
-
-.claude-ai-btn:hover {
-  background: rgba(102, 126, 234, 0.15);
-  transform: scale(1.05);
-  border-color: rgba(102, 126, 234, 0.2);
+.identity:enabled { cursor: pointer; }
+.app-symbol {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  font-size: 24px;
+  color: var(--ws-good);
+  background: color-mix(in srgb, var(--ws-good) 12%, transparent);
 }
-
-.claude-ai-btn.disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
-  background: rgba(102, 126, 234, 0.05);
-  border-color: rgba(102, 126, 234, 0.1);
+.headline { display: grid; min-width: 0; }
+.project-name { display: flex; align-items: center; gap: 8px; font-size: 18px; color: var(--ws-title); }
+.project-name .anticon { font-size: 11px; color: var(--ws-muted); transition: transform .18s; }
+.identity:enabled:hover .project-name { color: var(--ws-accent); }
+.rotated { transform: rotate(180deg); }
+.project-subtitle { font: 12px/1.6 var(--ws-mono); color: var(--ws-muted); }
+.run-actions { grid-area: run; }
+.run-group { display: inline-flex; gap: 5px; align-items: center; }
+.manage-app :deep(.anticon) { font-size: 10px; }
+.run-actions .ant-btn-text { padding-inline: 8px; }
+.run-actions .ant-btn-text :deep(.anticon + span) { margin-inline-start: 6px; }
+.run-actions .ant-btn { height: 34px; }
+.run-group .icon-stop-button { width: 34px; }
+.project-grid .icon-run-button:not(:disabled) {
+  background: #197952;
+  color: #fff;
+  border-color: transparent;
 }
-
-.claude-ai-btn.disabled:hover {
-  background: rgba(102, 126, 234, 0.05);
-  transform: none;
-  border-color: rgba(102, 126, 234, 0.1);
+.project-grid .icon-run-button:not(:disabled):hover { background: #209c6b; color: white; }
+.project-grid .icon-stop-button:not(:disabled) { color: var(--ws-danger); }
+.stop-square { display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: currentColor; }
+.shortcuts { grid-area: tools; justify-self: end; gap: 2px; }
+.ws-panel .shortcuts .ant-btn { padding-inline: 8px; color: var(--ws-muted); }
+.shortcuts .git-view-btn { margin-right: 6px; position: relative; }
+.shortcuts .git-view-btn::after {
+  content: ''; position: absolute; right: -5px; width: 1px; height: 16px; background: var(--ws-line);
 }
-
-.claude-ai-icon {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  filter: brightness(0) invert(1);
+.shortcuts img { width: 17px; height: 17px; filter: var(--ws-logo); object-fit: contain; }
+.shortcuts .ant-btn { display: inline-flex; align-items: center; justify-content: center; }
+.project-info { border-top: 1px solid var(--ws-line); padding: 10px var(--ws-pad); }
+.project-info > div, .capture-state { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.project-info .ws-subtle { flex: 0 0 62px; }
+.value { font: 13px/1.5 var(--ws-mono); overflow-wrap: anywhere; user-select: text; }
+.capture-state { padding: 8px var(--ws-pad); color: var(--ws-danger); border-top: 1px solid var(--ws-line); font-size: 12px; }
+.capture-state > :last-child { margin-left: auto; flex: none; font-family: var(--ws-mono); }
+@container workspace (min-width: 1030px) {
+  .project-grid { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "identity run tools"; gap: 16px; }
 }
-
-.codex-btn {
-  width: 32px;
-  height: 32px;
-  cursor: pointer;
-  transition: all 0.3s ease;
-  border-radius: 6px;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(102, 126, 234, 0.05);
-  border: 1px solid rgba(102, 126, 234, 0.1);
+@container workspace (max-width: 620px) {
+  .run-actions { gap: 3px; }
+  .run-actions > .ant-btn:not(.manage-app) { flex: 1; }
+  .app-symbol { width: 38px; height: 38px; }
+  .identity { gap: 10px; }
 }
-
-.codex-btn:hover {
-  background: rgba(102, 126, 234, 0.15);
-  transform: scale(1.05);
-  border-color: rgba(102, 126, 234, 0.2);
+@container workspace (max-width: 525px) {
+  .run-actions > .ant-btn:not(.manage-app) :deep(.anticon:not(.anticon-loading)) { display: none; }
+  .run-actions > .ant-btn :deep(.anticon:not(.anticon-loading) + span) { margin-inline-start: 0; }
+  .run-actions { gap: 2px; }
+  .project-name { font-size: 16px; }
+  .run-actions .ant-btn-text:not(.ant-btn-icon-only) { padding-inline: 5px; }
+  .ws-panel .shortcuts .ant-btn { padding-inline: 5px; }
 }
-
-.codex-icon {
-  width: 16px;
-  height: 16px;
-  object-fit: contain;
-}
-
-.tree-view-btn {
-  width: 32px;
-  height: 32px;
-  cursor: pointer;
-  transition: all 0.3s ease;
-  border-radius: 6px;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(102, 126, 234, 0.05);
-  border: 1px solid rgba(102, 126, 234, 0.1);
-}
-
-.tree-view-btn:hover {
-  background: rgba(102, 126, 234, 0.15);
-  transform: scale(1.05);
-  border-color: rgba(102, 126, 234, 0.2);
-}
-
-.tree-view-btn.disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
-  background: rgba(102, 126, 234, 0.05);
-  border-color: rgba(102, 126, 234, 0.1);
-}
-
-.tree-view-btn.disabled:hover {
-  background: rgba(102, 126, 234, 0.05);
-  transform: none;
-  border-color: rgba(102, 126, 234, 0.1);
-}
-
-.tree-view-icon {
-  font-size: 16px;
-  color: rgba(102, 126, 234, 0.8);
-}
-
-.git-view-btn {
-  width: 32px;
-  height: 32px;
-  cursor: pointer;
-  transition: all 0.3s ease;
-  border-radius: 6px;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(102, 126, 234, 0.05);
-  border: 1px solid rgba(102, 126, 234, 0.1);
-}
-
-.git-view-btn:hover {
-  background: rgba(102, 126, 234, 0.15);
-  transform: scale(1.05);
-  border-color: rgba(102, 126, 234, 0.2);
-}
-
-.git-view-btn.disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
-  background: rgba(102, 126, 234, 0.05);
-  border-color: rgba(102, 126, 234, 0.1);
-}
-
-.git-view-btn.disabled:hover {
-  background: rgba(102, 126, 234, 0.05);
-  transform: none;
-  border-color: rgba(102, 126, 234, 0.1);
-}
-
-.git-view-icon {
-  font-size: 16px;
-  color: rgba(102, 126, 234, 0.8);
-}
-
-.no-project-tip {
-  padding: 40px 20px;
-}
-
-/* Android Studio 风格的运行和停止图标按钮 */
-.icon-run-button {
-  padding: 4px;
-  border-radius: 6px;
-  transition: all 0.3s;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.icon-run-button:not(.disabled) .run-icon-triangle {
-  display: block;
-  width: 29px;
-  height: 29px;
-  fill: #43A047; /* 更深的绿色 */
-  transition: all 0.3s;
-  stroke: #43A047;
-  stroke-width: 1.5;
-}
-
-.icon-run-button:not(.disabled):hover {
-  background: rgba(67, 160, 71, 0.1);
-}
-
-.icon-run-button:not(.disabled):hover .run-icon-triangle {
-  fill: #66BB6A; /* hover时变亮绿色 */
-  stroke: #66BB6A;
-  transform: scale(1.1);
-}
-
-.icon-run-button.disabled .run-icon-triangle {
-  display: block;
-  width: 29px;
-  height: 29px;
-  fill: #43A047;
-  stroke: #43A047;
-  stroke-width: 1.5;
-  opacity: 0.3; /* 禁用时透明度0.3 */
-}
-
-.icon-stop-button {
-  padding: 4px;
-  border-radius: 6px;
-  transition: all 0.3s;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.icon-stop-button:not(.disabled) .stop-icon-square {
-  width: 20px;
-  height: 20px;
-  background: #E53935; /* 红色 */
-  border-radius: 4px;
-  transition: all 0.3s;
-}
-
-.icon-stop-button:not(.disabled):hover {
-  background: rgba(229, 57, 53, 0.1);
-}
-
-.icon-stop-button:not(.disabled):hover .stop-icon-square {
-  background: #EF5350; /* hover时变亮红色 */
-  transform: scale(1.1);
-}
-
-.icon-stop-button.disabled .stop-icon-square {
-  width: 20px;
-  height: 20px;
-  background: #E53935;
-  border-radius: 4px;
-  opacity: 0.3; /* 禁用时透明度0.3 */
-}
-
-/* 图标过渡动画 */
-.run-icon-triangle,
-.stop-icon-square {
-  transition: all 0.3s ease;
-}
-
 </style>

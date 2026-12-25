@@ -1,0 +1,158 @@
+/* 仅在项目操作区共享，不改变侧栏、设置页和日志面板的 Ant Design 样式。 */
+.android-workspace {
+  --ws-canvas: #101113;
+  --ws-panel: #1c1e22;
+  --ws-field: #15171a;
+  --ws-raised: #292d32;
+  --ws-line: #33363b;
+  --ws-outline: #41454c;
+  --ws-title: #f4f5f7;
+  --ws-body: #d9dce2;
+  --ws-muted: #a5abb5;
+  --ws-accent: #80b3ff;
+  --ws-primary: #316fea;
+  --ws-good: #60d4a3;
+  --ws-warn: #f3ba67;
+  --ws-danger: #ff858b;
+  --ws-selected: #1c2c40;
+  --ws-mono: 'Cascadia Mono', Consolas, monospace;
+  --ws-logo: brightness(0) invert(0.87);
+  background: var(--ws-canvas);
+}
+
+.android-workspace.is-light {
+  --ws-canvas: #f1f4f9;
+  --ws-panel: #fff;
+  --ws-field: #f6f8fc;
+  --ws-raised: #edf1f8;
+  --ws-line: #dde3ed;
+  --ws-outline: #ced6e3;
+  --ws-title: #182339;
+  --ws-body: #35445b;
+  --ws-muted: #62718a;
+  --ws-accent: #235fcb;
+  --ws-primary: #2463dc;
+  --ws-good: #107550;
+  --ws-warn: #9a5b00;
+  --ws-danger: #c02e3c;
+  --ws-selected: #edf5ff;
+  --ws-logo: brightness(0) opacity(.72);
+}
+
+.content-wrapper.android-workspace > .function-area {
+  min-width: 0;
+  padding: 0;
+  display: block;
+  container: workspace / inline-size;
+}
+
+.workspace-panels {
+  --ws-pad: 18px;
+  margin: 0 auto;
+  padding: 20px 22px 118px;
+  max-width: 1220px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  color: var(--ws-body);
+  font: 14px/1.55 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+}
+
+.workspace-panels .ws-panel {
+  background: var(--ws-panel);
+  border: 1px solid var(--ws-line);
+  border-radius: 9px;
+  box-shadow: 0 2px 5px #00000008;
+  min-width: 0;
+}
+
+.ws-header, .ws-actions, .ws-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ws-header {
+  justify-content: space-between;
+  padding: 12px var(--ws-pad);
+  border-bottom: 1px solid var(--ws-line);
+  flex-wrap: wrap;
+}
+
+.ws-heading {
+  color: var(--ws-title);
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0;
+  gap: 10px;
+}
+
+.ws-heading > .anticon { color: var(--ws-accent); font-size: 18px; }
+.ws-actions { flex-wrap: wrap; }
+.ws-panel .ant-btn {
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 6px;
+  box-shadow: none;
+  padding-inline: 12px;
+}
+
+.ws-panel .ant-btn-sm { padding-inline: 8px; height: 28px; border-radius: 6px; }
+.ws-panel .ant-btn-icon-only { padding-inline: 0; }
+.ws-panel .ant-btn-default:not(:disabled) {
+  color: var(--ws-body);
+  background: transparent;
+  border-color: var(--ws-outline);
+}
+.ws-panel .ant-btn-text:not(:disabled) { color: var(--ws-body); }
+.ws-panel .ant-btn-text.ant-btn-dangerous:not(:disabled) { color: var(--ws-danger); }
+.ws-panel .ant-btn-default.ant-btn-dangerous:not(:disabled) {
+  color: var(--ws-danger);
+  border-color: color-mix(in srgb, var(--ws-danger) 55%, transparent);
+  background: color-mix(in srgb, var(--ws-danger) 7%, transparent);
+}
+.ws-panel .ant-btn:not(:disabled):is(.ant-btn-default, .ant-btn-text):hover {
+  color: var(--ws-accent);
+  background: var(--ws-raised);
+}
+.ws-panel .ant-btn:not(:disabled).ant-btn-default:hover { border-color: var(--ws-accent); }
+.ws-panel .ant-btn.ant-btn-dangerous:not(:disabled):hover {
+  color: var(--ws-danger);
+  background: color-mix(in srgb, var(--ws-danger) 12%, transparent);
+}
+.ws-panel .ant-btn-primary:not(:disabled) { background: var(--ws-primary); color: #fff; }
+.ws-panel .ant-btn-primary:not(:disabled):hover { background: #4082fa; }
+.ws-panel .ant-btn:disabled { color: color-mix(in srgb, var(--ws-muted) 62%, transparent); }
+.ws-panel :is(button, summary):focus-visible {
+  outline: 2px solid var(--ws-accent);
+  outline-offset: 2px;
+}
+
+.ws-panel .ws-subtle { color: var(--ws-muted); font-size: 12px; }
+.ws-panel .ws-status {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ws-muted);
+}
+.ws-panel .success { color: var(--ws-good); }
+.ws-panel .processing, .ws-panel .info { color: var(--ws-accent); }
+.ws-panel .warning { color: var(--ws-warn); }
+.ws-panel .error { color: var(--ws-danger); }
+.ws-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.ws-truncate { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@container workspace (max-width: 720px) {
+  .workspace-panels { padding: 14px 14px 112px; --ws-pad: 14px; gap: 12px; }
+  .ws-panel .ant-btn:not(.ant-btn-icon-only) { padding-inline: 9px; }
+  .ws-header { padding-block: 12px; }
+}
+@container workspace (max-width: 490px) {
+  .workspace-panels { padding-inline: 10px; --ws-pad: 12px; }
+  .ws-panel .ant-btn:not(.ant-btn-icon-only) { padding-inline: 7px; }
+  .ws-panel .ant-btn > .anticon + span { margin-inline-start: 5px; }
+  .ws-heading { gap: 7px; font-size: 15px; }
+}

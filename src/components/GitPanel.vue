@@ -111,79 +111,43 @@
           <p>工作区干净，没有需要提交的更改</p>
         </div>
         <div v-else class="changes-container">
-          <!-- 暂存区操作栏 -->
-          <div v-if="unstagedChanges.length > 0" class="section-header">
-            <span class="section-title">未暂存的更改 ({{ unstagedChanges.length }})</span>
-            <a-button type="link" size="small" @click="stageAllChanges">
-              全部暂存 (Add All)
-            </a-button>
-          </div>
-
-          <!-- 未暂存的文件列表 -->
-          <div v-if="unstagedChanges.length > 0" class="changes-list unstaged">
-            <div
-              v-for="file in unstagedChanges"
-              :key="file.path"
-              :class="['file-item', getFileStatusClass(file.status)]"
-            >
-              <a-checkbox @change="(e) => toggleFileStage(file, e.target.checked)" :checked="false">
-                <span :class="['file-status-left', getFileStatusClass(file.status)]">{{ file.status }}</span>
-                <span class="file-name" :title="file.path">{{ getDisplayName(file.path) }}</span>
-                <span class="file-directory">{{ getDirectoryPath(file.path) }}</span>
-              </a-checkbox>
-              <div class="file-actions">
-                <a-tooltip title="查看差异">
-                  <a-button
-                    type="text"
-                    size="small"
-                    :icon="h(DiffOutlined)"
-                    @click.stop="openDiff(file.path)"
-                  />
-                </a-tooltip>
-                <a-tooltip title="打开文件">
-                  <a-button
-                    type="text"
-                    size="small"
-                    :icon="h(FolderOpenOutlined)"
-                    @click.stop="openFile(file.path)"
-                  />
-                </a-tooltip>
+          <template v-for="group in changeGroups" :key="group.staged">
+            <div class="section-header" :class="{ 'staged-header': group.staged }">
+              <span class="section-title">{{ group.staged ? '已暂存' : '未暂存' }}的更改 ({{ group.files.length }})</span>
+              <a-button type="link" size="small" @click="group.staged ? unstageAllChanges() : stageAllChanges()">
+                {{ group.staged ? '取消暂存 (Reset)' : '全部暂存 (Add All)' }}
+              </a-button>
+            </div>
+            <div class="changes-list" :class="group.staged ? 'staged' : 'unstaged'">
+              <div v-for="file in group.files" :key="file.path" class="file-item" :class="file.badge.kind">
+                <a-checkbox :checked="group.staged" @change="toggleFileStage(file, $event.target.checked)">
+                  <span class="file-status-left" role="img" :aria-label="file.badge.label" :title="file.badge.label">
+                    {{ file.badge.mark }}
+                  </span>
+                  <span class="file-name" :title="file.path">{{ file.name }}</span>
+                  <span v-if="file.directory" class="file-directory" :title="file.path">{{ file.directory }}</span>
+                </a-checkbox>
+                <div class="file-actions">
+                  <a-tooltip title="查看差异">
+                    <a-button
+                      type="text"
+                      size="small"
+                      :icon="h(DiffOutlined)"
+                      @click.stop="openDiff(file.path)"
+                    />
+                  </a-tooltip>
+                  <a-tooltip v-if="!group.staged" title="打开文件">
+                    <a-button
+                      type="text"
+                      size="small"
+                      :icon="h(FolderOpenOutlined)"
+                      @click.stop="openFile(file.path)"
+                    />
+                  </a-tooltip>
+                </div>
               </div>
             </div>
-          </div>
-
-          <!-- 已暂存的更改 -->
-          <div v-if="stagedChanges.length > 0" class="section-header staged-header">
-            <span class="section-title">已暂存的更改 ({{ stagedChanges.length }})</span>
-            <a-button type="link" size="small" @click="unstageAllChanges">
-              取消暂存 (Reset)
-            </a-button>
-          </div>
-
-          <!-- 已暂存的文件列表 -->
-          <div v-if="stagedChanges.length > 0" class="changes-list staged">
-            <div
-              v-for="file in stagedChanges"
-              :key="file.path"
-              :class="['file-item', getFileStatusClass(file.status)]"
-            >
-              <a-checkbox @change="(e) => toggleFileStage(file, !e.target.checked)" :checked="true">
-                <span :class="['file-status-left', getFileStatusClass(file.status)]">{{ file.status }}</span>
-                <span class="file-name" :title="file.path">{{ getDisplayName(file.path) }}</span>
-                <span class="file-directory">{{ getDirectoryPath(file.path) }}</span>
-              </a-checkbox>
-              <div class="file-actions">
-                <a-tooltip title="查看差异">
-                  <a-button
-                    type="text"
-                    size="small"
-                    :icon="h(DiffOutlined)"
-                    @click.stop="openDiff(file.path)"
-                  />
-                </a-tooltip>
-              </div>
-            </div>
-          </div>
+          </template>
 
           <!-- Commit 区域 -->
           <div v-if="stagedChanges.length > 0" class="commit-section">
@@ -270,6 +234,28 @@ import GitCommitTree from './GitCommitTree.vue';
 const ProjectTerminal = defineAsyncComponent(() => import('./ProjectTerminal.vue'));
 const projectStore = useProjectStore();
 
+// 仅转换界面标记，保留 Git 的原始状态和文件路径。
+const fileBadges = {
+  '??': { mark: '+', kind: 'untracked', label: '新文件（Git 未跟踪）' },
+  A: { mark: 'A', kind: 'added', label: '已添加' },
+  M: { mark: 'M', kind: 'modified', label: '已修改' },
+  D: { mark: 'D', kind: 'deleted', label: '已删除' },
+  R: { mark: 'R', kind: 'renamed', label: '已重命名' },
+  C: { mark: 'C', kind: 'copied', label: '已复制' },
+  U: { mark: '!', kind: 'conflicted', label: '合并冲突' },
+  '!!': { mark: 'I', kind: 'ignored', label: '已忽略' }
+};
+
+function toFileRow(file) {
+  const slash = file.path.lastIndexOf('/');
+  return {
+    ...file,
+    name: file.path.slice(slash + 1),
+    directory: slash < 0 ? '' : file.path.slice(0, slash),
+    badge: fileBadges[file.status] || fileBadges.M
+  };
+}
+
 // 状态
 const loading = ref(false);
 const pulling = ref(false);
@@ -308,6 +294,11 @@ const unstagedChanges = computed(() => {
 const stagedChanges = computed(() => {
   return gitChanges.value.filter(file => stagedFiles.value.has(file.path));
 });
+
+const changeGroups = computed(() => [
+  { staged: false, files: unstagedChanges.value },
+  { staged: true, files: stagedChanges.value }
+].filter(group => group.files.length));
 
 const historyOptions = computed(() => {
   const options = [{ value: '', label: '全部分支' }];
@@ -392,7 +383,7 @@ async function refreshGitStatus() {
     if (project.value !== selected) return;
 
     if (result.success) {
-      gitChanges.value = result.changes || [];
+      gitChanges.value = (result.changes || []).map(toFileRow);
       currentBranch.value = result.branch || selected.gitBranch || '';
     } else {
       message.error('获取 Git 状态失败: ' + result.error);
@@ -505,27 +496,13 @@ function toggleFileStage(file, shouldStage) {
   }
 }
 
-// 提取显示名称（只显示文件名，不显示完整路径）
-function getDisplayName(filePath) {
-  // 从路径中提取文件名（带扩展名）
-  const fileName = filePath.split('/').pop();
-  return fileName;
-}
-
-// 提取目录路径（不包含文件名）
-function getDirectoryPath(filePath) {
-  // 获取目录部分
-  const parts = filePath.split('/');
-  parts.pop(); // 移除文件名
-  return parts.join('/');
-}
-
 // 全部暂存
 function stageAllChanges() {
-  unstagedChanges.value.forEach(file => {
+  const files = unstagedChanges.value;
+  files.forEach(file => {
     stagedFiles.value.add(file.path);
   });
-  message.success(`已暂存 ${unstagedChanges.value.length} 个文件`);
+  message.success(`已暂存 ${files.length} 个文件`);
 }
 
 // 取消全部暂存
@@ -628,18 +605,6 @@ async function performPush() {
   } finally {
     pushing.value = false;
   }
-}
-
-// 获取文件状态样式类
-function getFileStatusClass(status) {
-  const statusMap = {
-    'M': 'modified',
-    'A': 'added',
-    '??': 'added',
-    'D': 'deleted',
-    'MM': 'modified'
-  };
-  return statusMap[status] || 'modified';
 }
 
 // 打开代码比对工具
@@ -806,107 +771,82 @@ async function openFile(filePath) {
 .file-item {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 6px 12px;
+  padding: 4px 12px;
   border-radius: 4px;
   transition: background 0.2s;
   gap: 8px;
+  --status-color: #a0a6ae;
 }
 
-.file-item:hover {
+.file-item:is(:hover, :focus-within) {
   background: rgba(255, 255, 255, 0.08);
 }
 
-.file-item:hover .file-actions {
+.file-item:is(:hover, :focus-within) .file-actions {
   opacity: 1;
 }
 
-.file-item :deep(.ant-checkbox-wrapper) {
+.file-item :deep(.ant-checkbox-wrapper),
+.file-item :deep(.ant-checkbox + span) {
   flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
+  padding: 0;
+  white-space: nowrap;
+}
+
+.file-item :deep(.ant-checkbox) {
+  flex: none;
 }
 
 .file-status-left {
-  flex-shrink: 0;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 3px;
-  font-family: 'Consolas', monospace;
-  margin-left: 8px;
-  margin-right: 4px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 18px;
+  height: 18px;
+  border-radius: 4px;
+  color: var(--status-color);
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  font: 600 12px/1 Consolas, monospace;
+}
+
+.file-name, .file-directory {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: 'Consolas', 'Courier New', monospace;
 }
 
 .file-name {
-  flex-shrink: 0;
+  color: var(--status-color);
   font-size: 13px;
-  font-family: 'Consolas', 'Courier New', monospace;
-  color: #d4d4d4;
   font-weight: 500;
 }
 
 .file-directory {
-  flex: 1;
+  flex: 1 1 0;
   font-size: 12px;
-  font-family: 'Consolas', 'Courier New', monospace;
-  color: #858585;
-  margin-left: 8px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.file-path {
-  flex: 1;
-  font-size: 13px;
-  font-family: 'Consolas', 'Courier New', monospace;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #d4d4d4;
+  color: #9399a2;
 }
 
 .file-actions {
   display: flex;
+  flex: none;
   gap: 4px;
   opacity: 0;
   transition: opacity 0.2s;
 }
 
-/* 文件状态样式 */
-.file-item.modified .file-name {
-  color: #4a9eff;
-}
-
-.file-status-left.modified {
-  background: rgba(74, 158, 255, 0.2);
-  color: #4a9eff;
-}
-
-.file-item.added .file-name {
-  color: #73c991;
-}
-
-.file-status-left.added {
-  background: rgba(115, 201, 145, 0.2);
-  color: #73c991;
-}
-
-.file-item.deleted {
-  opacity: 0.5;
-}
-
-.file-item.deleted .file-name {
-  color: #858585;
-  text-decoration: line-through;
-}
-
-.file-status-left.deleted {
-  background: rgba(133, 133, 133, 0.2);
-  color: #858585;
-}
+.file-item.modified { --status-color: #69adff; }
+.file-item.untracked, .file-item.added { --status-color: #79cf94; }
+.file-item.untracked .file-status-left { font-size: 16px; }
+.file-item.deleted { --status-color: #f48787; }
+.file-item.deleted .file-name { text-decoration: line-through; }
+.file-item.renamed { --status-color: #c4a3ff; }
+.file-item.copied { --status-color: #57c8c2; }
+.file-item.conflicted { --status-color: #ffb454; }
 
 /* Commit 区域 */
 .commit-section {

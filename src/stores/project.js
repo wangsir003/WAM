@@ -1,13 +1,13 @@
 import { defineStore } from 'pinia';
-import { ref, computed } from 'vue';
-import { ProjectType } from '@/utils/projectTypeDetector.js';
+import { ref, computed, nextTick } from 'vue';
+import { ProjectType } from '../utils/projectTypeDetector.js';
 
 export const useProjectStore = defineStore('project', () => {
   // 状态
   const projects = ref([]);
   const selectedProjectId = ref(null);
   const devices = ref([]);
-  const selectedDevices = ref([]);
+  const standaloneDevices = ref([]); // 未选择项目时的临时勾选
   const isRunning = ref(false); // 是否正在运行（编译/安装/Logcat）
   const activeLogTab = ref('logs'); // 当前激活的日志标签页: 'classTree' | 'logs' | 'git'
   const projectDeviceHistory = ref({}); // 每个项目的设备选择历史 { projectId: [deviceIds] }
@@ -16,6 +16,28 @@ export const useProjectStore = defineStore('project', () => {
   // 计算属性
   const selectedProject = computed(() => {
     return projects.value.find(p => p.id === selectedProjectId.value);
+  });
+
+  // 刷新或切换项目时，只把在线的历史设备作为操作目标，保留原选择顺序。
+  const onlineDeviceIds = computed(() => new Set(devices.value
+    .filter(device => !device.status || device.status === 'online')
+    .map(device => device.id)));
+  const selectedDevices = computed({
+    get() {
+      const projectId = selectedProjectId.value;
+      const saved = projectId == null ? standaloneDevices.value : projectDeviceHistory.value[projectId];
+      if (!Array.isArray(saved)) return [];
+      return [...new Set(saved)].filter(id => onlineDeviceIds.value.has(id));
+    },
+    set(ids) {
+      const projectId = selectedProjectId.value;
+      if (projectId == null) {
+        standaloneDevices.value = [...ids];
+        return;
+      }
+      projectDeviceHistory.value[projectId] = [...ids];
+      localStorage.setItem('wam_device_history', JSON.stringify(projectDeviceHistory.value));
+    }
   });
 
   // 按类型筛选的项目列表
@@ -64,6 +86,7 @@ export const useProjectStore = defineStore('project', () => {
 
   function removeProject(projectId) {
     projects.value = projects.value.filter(p => p.id !== projectId);
+    delete projectDeviceHistory.value[projectId];
     if (selectedProjectId.value === projectId) {
       selectedProjectId.value = null;
     }
@@ -79,21 +102,8 @@ export const useProjectStore = defineStore('project', () => {
   }
 
   function selectProject(projectId) {
-    // 保存当前项目的设备选择
-    if (selectedProjectId.value && selectedDevices.value.length > 0) {
-      projectDeviceHistory.value[selectedProjectId.value] = [...selectedDevices.value];
-      saveToStorage();
-    }
-
-    // 切换项目
+    standaloneDevices.value = [];
     selectedProjectId.value = projectId;
-
-    // 恢复新项目的设备选择历史
-    if (projectId && projectDeviceHistory.value[projectId]) {
-      selectedDevices.value = [...projectDeviceHistory.value[projectId]];
-    } else {
-      selectedDevices.value = [];
-    }
   }
 
   function setDevices(deviceList) {
@@ -101,18 +111,15 @@ export const useProjectStore = defineStore('project', () => {
   }
 
   function toggleDevice(deviceId) {
-    const index = selectedDevices.value.indexOf(deviceId);
-    if (index > -1) {
-      selectedDevices.value.splice(index, 1);
-    } else {
-      selectedDevices.value.push(deviceId);
-    }
+    if (!onlineDeviceIds.value.has(deviceId)) return;
+    const selected = selectedDevices.value;
+    selectedDevices.value = selected.includes(deviceId)
+      ? selected.filter(id => id !== deviceId)
+      : [...selected, deviceId];
+  }
 
-    // 保存当前项目的设备选择
-    if (selectedProjectId.value) {
-      projectDeviceHistory.value[selectedProjectId.value] = [...selectedDevices.value];
-      saveToStorage();
-    }
+  function selectAllDevices() {
+    selectedDevices.value = [...onlineDeviceIds.value];
   }
 
   function clearSelectedDevices() {
@@ -128,6 +135,14 @@ export const useProjectStore = defineStore('project', () => {
     if (activeLogTab.value !== 'logs') {
       activeLogTab.value = 'logs';
     }
+  }
+
+  async function installApk(apkPath, deviceIds, packageName) {
+    setRunning(true);
+    switchToRunLog();
+    // 日志面板按需挂载，等它注册 IPC 监听后再开始安装。
+    await nextTick();
+    return window.electronAPI.installApk(apkPath, deviceIds, true, packageName);
   }
 
   // 切换到 Git 视图
@@ -250,9 +265,11 @@ export const useProjectStore = defineStore('project', () => {
     selectProject,
     setDevices,
     toggleDevice,
+    selectAllDevices,
     clearSelectedDevices,
     setRunning,
     switchToRunLog,
+    installApk,
     switchToGitView,
     setActiveLogTab,
     saveProjectOrder,

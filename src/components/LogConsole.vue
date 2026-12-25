@@ -49,6 +49,14 @@
       </a-space>
     </div>
 
+    <div v-if="deviceLogs.active.monitor || deviceLogs.active.capture" class="live-actions">
+      <a-button v-if="deviceLogs.active.monitor" size="small" danger :loading="deviceLogs.active.monitor.stopping"
+        :title="deviceLogs.active.monitor.deviceId" @click="deviceLogs.stop('monitor')">停止监控</a-button>
+      <a-button v-if="deviceLogs.active.capture" size="small" danger :loading="deviceLogs.active.capture.stopping"
+        @click="deviceLogs.stop('capture')">停止抓取 {{ deviceLogs.clock }}</a-button>
+      <span v-if="deviceLogs.active.monitor" class="ws-truncate">{{ deviceLogs.active.monitor.packageName }}</span>
+    </div>
+
     <!-- 运行日志视图 -->
     <div v-if="activeTab === 'logs'" ref="consoleRef" class="log-console" @scroll="handleScroll">
       <div v-if="logs.length === 0" class="empty-logs">
@@ -62,7 +70,15 @@
           :class="['log-line', `log-${log.type}`]"
         >
           <span class="log-time">{{ log.time }}</span>
-          <span class="log-content">{{ log.content }}</span>
+          <span class="log-content" :class="{ 'transfer-log': log.progressId }">
+            {{ log.content }}
+            <progress
+              v-if="log.progressId"
+              :aria-label="log.content"
+              :value="log.percent"
+              max="100"
+            />
+          </span>
         </div>
       </div>
     </div>
@@ -77,7 +93,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick, h, watch } from 'vue';
+import { ref, computed, onMounted, onUnmounted, nextTick, h } from 'vue';
 import {
   ClearOutlined,
   CodeOutlined,
@@ -86,10 +102,12 @@ import {
   BranchesOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
+import { useDeviceLogs } from '@/stores/deviceLogs';
 import ClassTreeView from './ClassTreeView.vue';
 import GitPanel from './GitPanel.vue';
 
 const projectStore = useProjectStore();
+const deviceLogs = useDeviceLogs();
 const consoleRef = ref(null);
 const logs = ref([]);
 const autoscroll = ref(true);
@@ -99,18 +117,6 @@ const userScrolling = ref(false);
 const activeTab = computed({
   get: () => projectStore.activeLogTab,
   set: (value) => projectStore.setActiveLogTab(value)
-});
-
-// 监听 isRunning 状态
-watch(() => projectStore.isRunning, (isRunning) => {
-  // 当运行状态改变时，activeTab 由外部控制（通过 switchToRunLog）
-}, { immediate: true });
-
-// 监听日志输出，如果有新日志且当前不在日志tab，不自动切换
-watch(() => logs.value.length, (newLen, oldLen) => {
-  if (newLen > oldLen && activeTab.value !== 'logs') {
-    // 有新日志时，保持当前tab，用户可以手动切换
-  }
 });
 
 onMounted(() => {
@@ -125,14 +131,36 @@ onUnmounted(() => {
 });
 
 function addLog(data) {
+  const monitor = deviceLogs.active.monitor;
+  if (data.logcatId && (data.logcatId !== monitor?.id || monitor.stopping)) return;
   const now = new Date();
   const time = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
 
-  const lines = data.data.split('\n').filter(line => line.trim());
+  if (data.source === 'apk') {
+    // 安装事件已有明确的级别。每台设备的同一次传输只占一行。
+    const { progressId, percent, type } = data;
+    const entry = { time, content: data.data, type, progressId, percent };
+    const existing = progressId && logs.value.find(log => log.progressId === progressId);
+    if (existing) Object.assign(existing, entry);
+    else logs.value.push(entry);
+  } else {
+    appendTextLines(data, time);
+  }
 
-  lines.forEach(line => {
+  // 限制日志数量，避免内存溢出
+  if (logs.value.length > 500) {
+    logs.value = logs.value.slice(-500);
+  }
+
+  if (autoscroll.value && !userScrolling.value) {
+    scrollToBottom();
+  }
+}
+
+function appendTextLines(data, time) {
+  data.data.split('\n').filter(line => line.trim()).slice(-500).forEach(line => {
     // 过滤非核心日志
-    if (!isImportantLog(line)) {
+    if (!data.logcatId && !isImportantLog(line)) {
       return;
     }
 
@@ -147,6 +175,7 @@ function addLog(data) {
       ) {
         type = 'success';
       } else if (
+        (data.logcatId && /E\/|Exception|CRASH|FATAL|ERROR|AndroidRuntime/i.test(line)) ||
         line.includes('BUILD FAILED') ||
         line.includes('INSTALL_FAILED') ||
         line.includes('Error') ||
@@ -157,6 +186,7 @@ function addLog(data) {
       ) {
         type = 'error';
       } else if (
+        (data.logcatId && /W\/|WARN/i.test(line)) ||
         line.includes('warning:') ||
         line.includes('Warning') ||
         line.includes('⚠')
@@ -171,16 +201,6 @@ function addLog(data) {
       type
     });
   });
-
-  // 限制日志数量，避免内存溢出
-  if (logs.value.length > 500) {
-    logs.value = logs.value.slice(-500);
-  }
-
-  // 自动滚动到底部
-  if (autoscroll.value && !userScrolling.value) {
-    scrollToBottom();
-  }
 }
 
 // 判断是否为重要日志
@@ -226,6 +246,7 @@ function clearLogs() {
 }
 
 function closeLog() {
+  deviceLogs.stop('monitor');
   projectStore.setRunning(false);
 }
 
@@ -274,6 +295,16 @@ function pad(num) {
   padding: 8px 16px 0 16px;
   background: #252526;
   border-bottom: 1px solid #3c3c3c;
+}
+
+.live-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  background: #252526;
+  color: #aeb9cc;
+  font-size: 12px;
 }
 
 .log-tabs {
@@ -348,6 +379,23 @@ function pad(num) {
   word-break: break-all;
   white-space: pre-wrap;
 }
+
+.transfer-log progress {
+  display: block;
+  appearance: none;
+  width: 100%;
+  max-width: 380px;
+  height: 5px;
+  margin: 5px 0;
+  border: none;
+  border-radius: 4px;
+  overflow: hidden;
+  color: inherit;
+}
+
+.transfer-log progress::-webkit-progress-bar { background: #373b41; }
+.transfer-log progress::-webkit-progress-value { background: currentColor; }
+.log-stdout .log-content.transfer-log { color: #69b1ff; }
 
 /* 日志类型样式 */
 .log-stdout .log-content {

@@ -93,19 +93,21 @@
             </div>
 
             <!-- 功能区始终显示 -->
-            <div v-else class="content-wrapper">
+            <div v-else class="content-wrapper android-workspace" :class="{ 'is-light': !isDark }">
               <div :class="['function-area', { 'full-width': !projectStore.isRunning }]">
-                <ProjectDetail />
-                <DeviceManager />
-                <DevToolbox />
+                <div class="workspace-panels">
+                  <ProjectDetail />
+                  <DeviceManager v-model:multi-connect-open="multiConnectOpen" />
+                  <DevToolbox v-model:multi-connect-open="multiConnectOpen" />
+                </div>
               </div>
 
               <div v-if="projectStore.isRunning" class="log-area">
                 <LogConsole />
               </div>
             </div>
+            <RobotSetupLauncher v-if="!showRobotSetup && !showClaudeSettings && !showChatGPTSettings" @open="openRobotSetup" />
           </div>
-          <RobotSetupLauncher v-if="!showRobotSetup && !showClaudeSettings && !showChatGPTSettings" @open="openRobotSetup" />
         </a-layout-content>
       </a-layout>
     </a-layout>
@@ -133,6 +135,7 @@ import ProjectDetail from '@/components/ProjectDetail.vue';
 import DeviceManager from '@/components/DeviceManager.vue';
 import DevToolbox from '@/components/DevToolbox.vue';
 import LogConsole from '@/components/LogConsole.vue';
+import './styles/workspace.css';
 import ClaudeSettings from '@/components/ClaudeSettings.vue';
 import ChatGPTSettings from '@/components/ChatGPTSettings.vue';
 import RobotSetupLauncher from '@/components/RobotSetupLauncher.vue';
@@ -140,6 +143,7 @@ import RobotSetupLauncher from '@/components/RobotSetupLauncher.vue';
 const projectStore = useProjectStore();
 const RobotSetup = defineAsyncComponent(() => import('@/components/RobotSetup.vue'));
 const collapsed = ref(false);
+const multiConnectOpen = ref(false);
 const refreshingDevices = ref(false);
 const isDark = ref(true);
 const showClaudeSettings = ref(false);
@@ -251,7 +255,6 @@ async function refreshDevices() {
 
     if (result.success) {
       projectStore.setDevices(result.devices);
-      message.success(`发现 ${result.devices.length} 个设备`);
     } else {
       message.error(result.error);
     }
@@ -425,7 +428,7 @@ refreshDevices();
 
 .workspace-content { height: 100%; }
 
-/* 树视图的时间和提交详情靠右显示，悬浮入口移到左侧功能区。 */
+/* Git 树和终端的右下角要留给提交详情和输入光标。 */
 .workspace-content:has(.git-commit-tree, .project-terminal) + .robot-launcher {
   position: absolute;
   right: calc(50% + 24px);
@@ -459,12 +462,9 @@ refreshDevices();
 
 .log-area {
   flex: 0 0 50%;
-  border-left: 1px solid #e8e8e8;
+  min-width: 0;
+  border-left: 1px solid var(--ws-line);
   overflow: hidden;
-}
-
-:global(.ant-theme-dark) .log-area {
-  border-left-color: #434343;
 }
 
 /* 暗黑模式下的样式调整 */

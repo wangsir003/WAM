@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog, shell, nativeImage } from 'electro
 import { spawn, exec, execFile } from 'child_process';
 import { createHash } from 'crypto';
 import { readFile, readdir, stat, writeFile, mkdir, unlink, access } from 'fs/promises';
-import { createWriteStream } from 'fs';
+import { createLogSessions } from './logSessions.mjs';
 import { join, basename, dirname, isAbsolute, relative } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { homedir, networkInterfaces } from 'os';
@@ -12,6 +12,7 @@ import { ScreenMirrorManager, ScreenMirrorType } from './screenMirrorStrategy.js
 import { projectTypeDetector } from './projectTypeDetector.js';
 import { commitGitFiles, readGitChanges, readGitHead, readGitHistory } from './gitService.js';
 import { buildReleaseApks, readReleaseProject } from './releaseProject.mjs';
+import { installApk } from './apkInstaller.mjs';
 import { registerRobotSetupIpc } from './robotSetupIpc.mjs';
 import { registerProjectTerminal } from './projectTerminal.mjs';
 import {
@@ -46,9 +47,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 let mainWindow = null;
-let logcatProcess = null; // 存储 logcat 进程
-let captureLogProcess = null; // 存储日志抓取进程
-let captureLogStream = null; // 存储日志文件写入流
+const logSessions = createLogSessions();
 let claudeWindows = {}; // 存储 Claude PowerShell 窗口的进程 ID，按项目路径索引
 let scrcpyProcesses = {}; // 存储 scrcpy 进程，按设备 ID 索引（保留用于兼容）
 let screenMirrorManager = null; // 投屏管理器
@@ -278,6 +277,11 @@ function createWindow() {
   }
 
   mainWindow = new BrowserWindow(windowOptions);
+  mainWindow.webContents.on('did-start-navigation', (_, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) void logSessions.stopAll();
+  });
+  mainWindow.webContents.on('render-process-gone', logSessions.stopAll);
+  mainWindow.webContents.once('destroyed', logSessions.stopAll);
   const indexPath = join(__dirname, '../dist/index.html');
   const devUrl = 'http://localhost:5888/';
   registerProjectTerminal(mainWindow.webContents, isDev ? devUrl : pathToFileURL(indexPath).href);
@@ -573,46 +577,13 @@ async function launchInstalledApp(deviceId, packageName) {
 }
 
 // 6. 安装 APK 到设备
-ipcMain.handle('install-apk', async (event, { apkPath, devices, autoLaunch = false, packageName = null }) => {
-  const results = [];
-  const log = (type, data) => {
-    if (!event.sender.isDestroyed()) event.sender.send('log-output', { type, data });
-  };
-  if (autoLaunch && !packageName) {
-    packageName = (await extractAppInfoFromApk(apkPath))?.packageName;
+ipcMain.handle('install-apk', (event, options) => installApk(options, {
+  readAppInfo: extractAppInfoFromApk,
+  launch: launchInstalledApp,
+  send(entry) {
+    if (!event.sender.isDestroyed()) event.sender.send('log-output', { ...entry, source: 'apk' });
   }
-
-  for (const deviceId of devices) {
-    log('stdout', `\n正在安装到设备 ${deviceId}...\n`);
-    try {
-      const output = await executeCommandStreamed('adb', ['-s', deviceId, 'install', '-r', apkPath], null, data => {
-        log('stdout', data.toString());
-      });
-      if (!/^Success\s*$/m.test(output)) throw new Error(output.trim() || 'ADB 未确认安装成功');
-    } catch (error) {
-      log('error', `✗ 设备 ${deviceId} 安装失败: ${error.message}\n`);
-      results.push({ deviceId, success: false, error: error.message });
-      continue;
-    }
-
-    log('success', `✓ 设备 ${deviceId} 安装成功\n`);
-    const result = { deviceId, success: true };
-    results.push(result);
-    if (!autoLaunch) continue;
-
-    try {
-      await launchInstalledApp(deviceId, packageName);
-      result.launched = true;
-      log('success', `✓ 设备 ${deviceId} 已从桌面入口启动 ${packageName}\n`);
-    } catch (error) {
-      result.launched = false;
-      result.launchError = error.message;
-      log('warning', `⚠ 设备 ${deviceId} 启动应用失败: ${error.message}\n`);
-    }
-  }
-
-  return results;
-});
+}));
 
 // 7. 应用管理操作
 ipcMain.handle('app-operation', async (event, { operation, packageName, devices }) => {
@@ -710,34 +681,6 @@ function executeCommandWithTimeout(command, args, timeout) {
         error
       });
     });
-  });
-}
-
-// 执行命令并流式传输输出
-function executeCommandStreamed(command, args, cwd = null, onData = null) {
-  return new Promise((resolve, reject) => {
-    const process = spawn(command, args, { cwd, windowsHide: true });
-    let output = '';
-
-    process.stdout.on('data', (data) => {
-      output += data.toString();
-      if (onData) onData(data);
-    });
-
-    process.stderr.on('data', (data) => {
-      output += data.toString();
-      if (onData) onData(data);
-    });
-
-    process.on('close', (code) => {
-      if (code === 0) {
-        resolve(output);
-      } else {
-        resolve(output); // 即使失败也返回输出，让调用者判断
-      }
-    });
-
-    process.on('error', reject);
   });
 }
 
@@ -1487,133 +1430,14 @@ ipcMain.handle('device-screenshot', async (event, { deviceId, projectName }) => 
   }
 });
 
-// 12. 开启 Logcat 监控
-ipcMain.handle('start-logcat', async (event, { deviceId, packageName }) => {
-  // 如果已有进程在运行，先停止
-  if (logcatProcess) {
-    logcatProcess.kill();
-    logcatProcess = null;
-  }
+// 实时监控和文件抓取互不干扰，停止操作只针对对应的会话。
+ipcMain.handle('start-logcat', (event, options) => logSessions.start('monitor', event.sender, options));
+ipcMain.handle('stop-logcat', (_, id) => logSessions.stop('monitor', id));
+ipcMain.handle('start-capture-log', (event, options) => logSessions.start('capture', event.sender, options));
+ipcMain.handle('stop-capture-log', (_, id) => logSessions.stop('capture', id));
 
-  try {
-    let pid = null;
-
-    mainWindow.webContents.send('log-output', {
-      type: 'success',
-      data: `\n✓ 开启 Logcat 监控 (设备: ${deviceId}, 应用: ${packageName})\n`
-    });
-
-    // 尝试获取应用的 PID
-    if (packageName) {
-      try {
-        const pidOutput = await executeCommand('adb', ['-s', deviceId, 'shell', 'pidof', packageName]);
-        pid = pidOutput.trim();
-
-        if (pid) {
-          mainWindow.webContents.send('log-output', {
-            type: 'success',
-            data: `✓ 已找到应用进程 PID: ${pid}\n`
-          });
-        }
-      } catch (error) {
-        mainWindow.webContents.send('log-output', {
-          type: 'warning',
-          data: `⚠ 无法获取应用 PID，可能应用未运行。将监控所有包含 "${packageName}" 的日志\n`
-        });
-      }
-    }
-
-    // 构建 logcat 命令
-    let args = ['-s', deviceId, 'logcat', '-v', 'time'];
-
-    if (pid) {
-      // 如果有 PID，只显示该进程的日志
-      args.push('--pid=' + pid);
-    } else if (packageName) {
-      // 没有 PID，通过 grep 过滤包名相关日志
-      args = ['-s', deviceId, 'shell', `logcat -v time | grep -i "${packageName}"`];
-    }
-
-    logcatProcess = spawn('adb', args, { shell: true });
-
-    logcatProcess.stdout.on('data', (data) => {
-      const log = data.toString();
-      let type = 'stdout';
-
-      // 高亮关键错误
-      if (log.match(/E\/|Exception|NullPointerException|CRASH|FATAL|ERROR|AndroidRuntime/i)) {
-        type = 'error';
-      } else if (log.match(/W\/|WARN/i)) {
-        type = 'warning';
-      } else if (log.match(/I\/|INFO/i)) {
-        type = 'stdout';
-      }
-
-      mainWindow.webContents.send('log-output', { type, data: log });
-    });
-
-    logcatProcess.stderr.on('data', (data) => {
-      mainWindow.webContents.send('log-output', {
-        type: 'stderr',
-        data: data.toString()
-      });
-    });
-
-    logcatProcess.on('close', (code) => {
-      mainWindow.webContents.send('log-output', {
-        type: 'warning',
-        data: `\n⚠ Logcat 监控已停止 (exit code: ${code})\n`
-      });
-      logcatProcess = null;
-    });
-
-    logcatProcess.on('error', (error) => {
-      mainWindow.webContents.send('log-output', {
-        type: 'error',
-        data: `\n✗ Logcat 启动失败: ${error.message}\n`
-      });
-      logcatProcess = null;
-    });
-
-    return { success: true };
-  } catch (error) {
-    mainWindow.webContents.send('log-output', {
-      type: 'error',
-      data: `✗ 启动 Logcat 失败: ${error.message}\n`
-    });
-    return { success: false, error: error.message };
-  }
-});
-
-// 13. 停止 Logcat 监控
-ipcMain.handle('stop-logcat', async () => {
-  if (logcatProcess) {
-    logcatProcess.kill();
-    logcatProcess = null;
-
-    mainWindow.webContents.send('log-output', {
-      type: 'warning',
-      data: '\n⚠ Logcat 监控已手动停止\n'
-    });
-
-    return { success: true };
-  }
-
-  return { success: false, message: '没有正在运行的 Logcat 进程' };
-});
-
-// 应用退出时清理 logcat 进程
 app.on('before-quit', () => {
-  if (logcatProcess) {
-    logcatProcess.kill();
-  }
-  // 清理日志抓取进程
-  if (captureLogProcess) {
-    captureLogProcess.kill();
-  }
-  if (captureLogStream) {
-    captureLogStream.end();
-  }
+  void logSessions.stopAll();
   // 清理所有 Claude 窗口进程
   for (const pid of Object.values(claudeWindows)) {
     try {
@@ -2588,178 +2412,6 @@ ipcMain.handle('get-installed-apps', async (event, deviceId) => {
     };
   } catch (error) {
     console.error('获取已安装应用失败:', error);
-    return {
-      success: false,
-      error: error.message
-    };
-  }
-});
-
-// 16. 开始抓取日志（持续3分钟或手动停止）
-ipcMain.handle('start-capture-log', async (event, { packageName, deviceId, savePath }) => {
-  try {
-    console.log('开始抓取日志:', { packageName, deviceId, savePath });
-
-    // 如果已有抓取进程在运行，先停止
-    if (captureLogProcess) {
-      captureLogProcess.kill();
-      captureLogProcess = null;
-    }
-
-    if (captureLogStream) {
-      captureLogStream.end();
-      captureLogStream = null;
-    }
-
-    mainWindow.webContents.send('log-output', {
-      type: 'info',
-      data: `正在启动日志抓取...\n设备: ${deviceId}\n包名: ${packageName}\n`
-    });
-
-    // 首先获取应用的 PID
-    let pid = null;
-    try {
-      const pidResult = await executeCommand('adb', ['-s', deviceId, 'shell', 'pidof', packageName]);
-      pid = pidResult.trim();
-      console.log('应用 PID:', pid);
-
-      if (pid) {
-        mainWindow.webContents.send('log-output', {
-          type: 'info',
-          data: `找到应用进程 PID: ${pid}\n`
-        });
-      }
-    } catch (error) {
-      console.log('应用未运行，将抓取所有日志并过滤包名');
-      mainWindow.webContents.send('log-output', {
-        type: 'warning',
-        data: `应用未运行，将抓取包含 "${packageName}" 的日志\n`
-      });
-    }
-
-    // 创建文件写入流
-    captureLogStream = createWriteStream(savePath, { flags: 'w', encoding: 'utf-8' });
-
-    let lineCount = 0;
-
-    // 启动 logcat 进程（持续抓取）
-    if (pid) {
-      // 如果有 PID，只抓取该进程的日志
-      captureLogProcess = spawn('adb', [
-        '-s',
-        deviceId,
-        'logcat',
-        '-v',
-        'time',
-        '--pid=' + pid
-      ]);
-    } else {
-      // 没有 PID，抓取所有日志，然后过滤
-      captureLogProcess = spawn('adb', [
-        '-s',
-        deviceId,
-        'logcat',
-        '-v',
-        'time',
-        '*:V'
-      ]);
-    }
-
-    // 处理输出
-    captureLogProcess.stdout.on('data', (data) => {
-      const output = data.toString();
-
-      if (pid) {
-        // 有 PID，直接写入所有行
-        captureLogStream.write(output);
-        lineCount += output.split('\n').filter(line => line.trim().length > 0).length;
-      } else {
-        // 没有 PID，过滤包含包名的日志行
-        const lines = output.split('\n');
-        lines.forEach(line => {
-          if (line.includes(packageName)) {
-            captureLogStream.write(line + '\n');
-            lineCount++;
-          }
-        });
-      }
-    });
-
-    // 处理错误
-    captureLogProcess.stderr.on('data', (data) => {
-      console.error('logcat stderr:', data.toString());
-    });
-
-    // 进程退出
-    captureLogProcess.on('close', (code) => {
-      console.log('logcat 进程已关闭，退出码:', code);
-
-      if (captureLogStream) {
-        captureLogStream.end();
-        captureLogStream = null;
-      }
-
-      mainWindow.webContents.send('log-output', {
-        type: 'success',
-        data: `日志抓取已停止，共抓取 ${lineCount} 行\n保存到: ${savePath}\n`
-      });
-
-      // 通知前端抓取完成
-      mainWindow.webContents.send('capture-log-complete', {
-        success: true,
-        stopped: true,
-        path: savePath,
-        lineCount: lineCount
-      });
-
-      captureLogProcess = null;
-    });
-
-    mainWindow.webContents.send('log-output', {
-      type: 'success',
-      data: '日志抓取已启动，最多抓取 3 分钟\n'
-    });
-
-    return {
-      success: true,
-      message: '日志抓取已启动'
-    };
-  } catch (error) {
-    console.error('启动日志抓取失败:', error);
-
-    mainWindow.webContents.send('log-output', {
-      type: 'error',
-      data: `启动日志抓取失败: ${error.message}\n`
-    });
-
-    return {
-      success: false,
-      error: error.message
-    };
-  }
-});
-
-// 17. 停止抓取日志
-ipcMain.handle('stop-capture-log', async () => {
-  try {
-    if (captureLogProcess) {
-      captureLogProcess.kill();
-      captureLogProcess = null;
-    }
-
-    if (captureLogStream) {
-      captureLogStream.end();
-      captureLogStream = null;
-    }
-
-    console.log('日志抓取已手动停止');
-
-    return {
-      success: true,
-      message: '日志抓取已停止'
-    };
-  } catch (error) {
-    console.error('停止日志抓取失败:', error);
     return {
       success: false,
       error: error.message
