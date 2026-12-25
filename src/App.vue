@@ -417,12 +417,19 @@ refreshDevices();
 }
 
 .app-content {
+  position: relative;
   padding: 0;
   overflow: hidden;
   height: 100vh;
 }
 
 .workspace-content { height: 100%; }
+
+/* 树视图的时间和提交详情靠右显示，悬浮入口移到左侧功能区。 */
+.workspace-content:has(.git-commit-tree, .project-terminal) + .robot-launcher {
+  position: absolute;
+  right: calc(50% + 24px);
+}
 
 .empty-state {
   display: flex;

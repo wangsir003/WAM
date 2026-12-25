@@ -9,8 +9,10 @@ import { promisify } from 'node:util';
 import {
   commitGitFiles,
   parseGitStatusPorcelain,
-  readGitChanges
+  readGitChanges,
+  readGitHistory
 } from './gitService.js';
+import { groupCommitRefs, layoutCommits } from '../src/utils/gitGraph.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -33,6 +35,62 @@ async function commitInitialFile(repo, relativePath, content = 'initial\n') {
   await git(repo, ['add', '--', relativePath]);
   await git(repo, ['commit', '--quiet', '-m', 'initial']);
 }
+
+test('tree refresh follows remote branch creation, merge and deletion without touching the checkout', async t => {
+  const remote = await createRepository();
+  const local = await mkdtemp(join(tmpdir(), 'wam-tree-test-'));
+  t.after(() => rm(remote, { recursive: true, force: true }));
+  t.after(() => rm(local, { recursive: true, force: true }));
+  assert.deepEqual((await readGitHistory(remote)).commits, []);
+  await commitInitialFile(remote, 'file.txt');
+  await git(remote, ['branch', '-M', 'main']);
+  await git(remote, ['clone', '--quiet', '--single-branch', remote, local]);
+  const initial = await readGitHistory(local);
+  assert.equal(initial.refs.length, 2);
+  assert.equal(groupCommitRefs(initial.refs).get(initial.head)[0].name, 'origin & main');
+  await writeFile(join(local, 'file.txt'), 'work in progress');
+  await git(local, ['add', 'file.txt']);
+  const before = await git(local, ['diff', '--cached']);
+
+  await git(remote, ['checkout', '-qb', 'feature/report']);
+  await git(remote, ['commit', '--allow-empty', '-qm', '修复 | 设备报告', '-m', '详细说明']);
+  const ref = 'refs/remotes/origin/feature/report';
+  const branch = await readGitHistory(local, { refresh: true, ref });
+  assert.equal(branch.warning, '');
+  assert.equal(branch.ref, ref);
+  assert.equal(branch.commits[0].subject, '修复 | 设备报告');
+  assert.equal(branch.commits[0].body, '详细说明');
+  assert.equal(branch.commits[0].author, 'WAM Test');
+  await git(remote, ['checkout', '-q', 'main']);
+  await git(remote, ['merge', '--no-ff', 'feature/report', '-qm', 'merge report']);
+  await git(remote, ['branch', '-d', 'feature/report']);
+  const merged = await readGitHistory(local, { refresh: true, ref });
+  assert.equal(merged.warning, '');
+  assert.equal(merged.ref, '');
+  assert.equal(merged.head, initial.head);
+  assert.equal(merged.refs.find(item => item.name === 'origin/main').hash, merged.commits[0].hash);
+  assert.deepEqual(merged.commits[0].parents, [initial.head, branch.commits[0].hash]);
+  assert.deepEqual(await git(local, ['diff', '--cached']), before);
+  const { rows } = layoutCommits(merged.commits);
+  assert.deepEqual(rows.map(row => row.lane), [0, 1, 0]);
+  assert.deepEqual(rows[0].edges.map(edge => edge.to), [0, 1]);
+  assert.deepEqual(rows[1].edges.map(edge => edge.to), [0, 0]);
+});
+
+test('history keeps a detached HEAD and annotated tags when the remote is offline', async t => {
+  const repo = await createRepository();
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  await commitInitialFile(repo, 'file.txt');
+  await git(repo, ['tag', '-a', 'v1', '-m', 'version 1']);
+  await git(repo, ['checkout', '--detach', '-q']);
+  await git(repo, ['commit', '--allow-empty', '-qm', 'detached']);
+  await git(repo, ['remote', 'add', 'origin', join(repo, 'absent')]);
+  const history = await readGitHistory(repo, { refresh: true });
+  assert.match(history.warning, /origin/);
+  assert.equal(history.commits[0].hash, history.head);
+  assert.equal(history.refs.find(item => item.kind === 'tags').hash, history.commits[1].hash);
+  await assert.rejects(readGitHistory(repo, { offset: 1, lastHash: 'stale' }), /提交历史已变化/);
+});
 
 test('parses NUL-delimited deletion and rename records', () => {
   const changes = parseGitStatusPorcelain(

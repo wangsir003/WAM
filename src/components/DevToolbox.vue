@@ -4,20 +4,91 @@
       <!-- Release 编译 -->
       <div class="tool-section">
         <h4>Release 编译</h4>
-        <a-button
-          type="primary"
-          danger
-          :icon="h(RocketOutlined)"
-          :loading="buildingRelease"
-          :disabled="!hasProject"
-          @click="buildRelease"
-          size="large"
+        <div v-if="projectPath" class="release-project-info">
+          <div class="release-info-field">
+            <span>当前分支</span>
+            <a-tag>{{ releaseInfo?.branch || (loadingReleaseInfo ? '读取中…' : '无 Git 分支') }}</a-tag>
+          </div>
+          <div class="release-info-field">
+            <span>Release 签名</span>
+            <a-tag v-if="!releaseSigningVariants.length">{{ loadingReleaseInfo ? '检测中…' : '无法确认' }}</a-tag>
+            <template v-else>
+              <a-tag v-for="[variant, signing] in releaseSigningVariants" :key="variant" :color="signingStates[signing].color">
+                {{ releaseSigningVariants.length > 1 ? `${variant} · ` : '' }}{{ signingStates[signing].label }}
+              </a-tag>
+            </template>
+          </div>
+          <a-button size="small" title="用 Gradle 重新检测签名配置" :loading="loadingReleaseInfo"
+            :disabled="releaseBusy" @click="refreshReleaseProject(true)">刷新</a-button>
+        </div>
+        <div class="release-actions">
+          <a-button
+            type="primary"
+            danger
+            :icon="h(RocketOutlined)"
+            :loading="releaseAction === 'build'"
+            :disabled="!projectPath || releaseBusy"
+            @click="buildRelease(false)"
+            size="large"
+          >
+            一键 Release 打包
+          </a-button>
+          <a-button
+            type="primary"
+            :loading="releaseAction === 'build-install'"
+            :disabled="!projectPath || !hasSelectedDevices || releaseBusy"
+            @click="buildRelease(true)"
+            size="large"
+          >
+            Release 打包、安装并启动{{ hasSelectedDevices ? `（${projectStore.selectedDevices.length} 台）` : '' }}
+          </a-button>
+        </div>
+        <a-alert
+          v-if="visibleReleaseResult"
+          class="release-result"
+          :type="visibleReleaseResult.apks.every(apk => ['matched', 'signed'].includes(apk.signing)) ? 'success' : 'warning'"
+          message="Release 打包完成"
+          show-icon
         >
-          一键 Release 打包
-        </a-button>
-        <a-typography-text type="secondary" style="margin-left: 12px">
-          编译成功后自动打开 APK 文件夹
-        </a-typography-text>
+          <template #description>
+            <div class="release-apk-path">打包分支 {{ visibleReleaseResult.branch || '无 Git 分支' }}</div>
+            <div v-for="apk in visibleReleaseResult.apks" :key="apk.path" class="release-artifact">
+              <div class="release-apk-path">{{ apk.path }}</div>
+              <div class="apk-signature">
+                <a-tag :color="signingStates[apk.signing].color">
+                  {{ signingStates[apk.signing].label }}
+                  <template v-if="apk.verification.store"> · {{ apk.verification.store }}</template>
+                </a-tag>
+                <details v-if="apk.verification.sha256">
+                  <summary>证书指纹</summary>
+                  <div>SHA-256 {{ apk.verification.sha256 }}</div>
+                  <div v-if="apk.signing === 'mismatch'">预期 SHA-256 {{ apk.verification.expectedSha256 }}</div>
+                </details>
+              </div>
+              <div v-if="apk.verification.reason" class="release-apk-path">{{ apk.verification.reason }}</div>
+              <a-space wrap>
+                <a-button size="small" @click="showReleaseApk(apk.path)">在资源管理器中打开</a-button>
+                <a-button size="small" @click="copyReleaseApkPath(apk.path)">复制 APK 路径</a-button>
+                <a-button
+                  type="primary"
+                  size="small"
+                  :disabled="releaseBusy || !hasSelectedDevices || !canInstallReleaseApk(apk)"
+                  :title="hasSelectedDevices ? '安装到已选设备并启动应用' : '请先选择设备'"
+                  @click="installReleaseApk(apk)"
+                >
+                  安装{{ hasSelectedDevices ? `（${projectStore.selectedDevices.length} 台）` : '' }}
+                </a-button>
+              </a-space>
+            </div>
+            <a-alert
+              v-if="visibleReleaseResult.installMessage"
+              class="release-result"
+              :type="visibleReleaseResult.installMessage.type"
+              :message="visibleReleaseResult.installMessage.text"
+              show-icon
+            />
+          </template>
+        </a-alert>
       </div>
 
       <a-divider />
@@ -118,7 +189,7 @@
 </template>
 
 <script setup>
-import { ref, computed, h } from 'vue';
+import { ref, computed, h, watch } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import {
   RocketOutlined,
@@ -135,41 +206,154 @@ import { useProjectStore } from '@/stores/project';
 const projectStore = useProjectStore();
 
 // 状态
-const buildingRelease = ref(false);
+const releaseAction = ref(null);
+const installingRelease = ref(false);
+const releaseInfo = ref(null);
+const loadingReleaseInfo = ref(false);
+const releaseResult = ref(null);
 const selectedLogcatDevice = ref(null);
 const logcatRunning = ref(false);
 
 // 计算属性
-const hasProject = computed(() => !!projectStore.selectedProject);
+const projectPath = computed(() => projectStore.selectedProject?.isApkOnly ? null : projectStore.selectedProject?.path);
+const releaseBusy = computed(() => !!releaseAction.value || installingRelease.value);
+const visibleReleaseResult = computed(() => releaseResult.value?.projectPath === projectPath.value ? releaseResult.value : null);
+const releaseSigningVariants = computed(() => Object.entries(releaseInfo.value?.signing ?? {}));
+const signingStates = {
+  detected: { label: '检测到签名配置', color: 'processing' },
+  pending: { label: '打包时确认', color: 'default' },
+  configured: { label: '已配置签名', color: 'success' },
+  matched: { label: '签名已验证', color: 'success' },
+  signed: { label: '签名有效，未确认签名文件', color: 'processing' },
+  mismatch: { label: '证书不匹配', color: 'error' },
+  invalid: { label: 'APK 签名验证失败', color: 'error' },
+  unavailable: { label: '未完成签名验证', color: 'warning' },
+  unsigned: { label: '未签名', color: 'warning' },
+  incomplete: { label: '签名配置不可用', color: 'error' },
+  unknown: { label: '无法确认签名', color: 'default' }
+};
 const hasSelectedDevices = computed(() => projectStore.selectedDevices.length > 0);
 const hasSelectedDevicesAndPackage = computed(() => {
   return hasSelectedDevices.value && projectStore.selectedProject?.packageName;
 });
 
-// Release 编译
-async function buildRelease() {
-  if (!projectStore.selectedProject) {
+let releaseInfoRequest = 0;
+async function refreshReleaseProject(refresh = false) {
+  const path = projectPath.value;
+  const request = ++releaseInfoRequest;
+  if (!refresh) releaseInfo.value = { branch: projectStore.selectedProject?.gitBranch };
+  loadingReleaseInfo.value = !!path;
+  if (!path) return;
+
+  try {
+    const info = await window.electronAPI.getReleaseProject(path, refresh);
+    if (request === releaseInfoRequest) releaseInfo.value = info;
+  } catch (error) {
+    if (refresh && request === releaseInfoRequest) message.error(`签名配置检测失败：${error.message}`);
+    console.error('读取 Release 配置失败', error);
+  } finally {
+    if (request === releaseInfoRequest) loadingReleaseInfo.value = false;
+  }
+}
+
+watch([projectPath, () => projectStore.selectedProject?.gitBranch], () => refreshReleaseProject(), { immediate: true });
+
+function canInstallReleaseApk(apk) {
+  return ['matched', 'signed', 'unavailable'].includes(apk.signing);
+}
+
+async function buildRelease(install) {
+  const path = projectPath.value;
+  if (!path) {
     message.warning('请先选择一个项目');
     return;
   }
+  if (releaseBusy.value) return;
+  const devices = install ? [...projectStore.selectedDevices] : [];
+  if (install && !devices.length) {
+    message.warning('请先选择至少一个设备');
+    return;
+  }
 
-  buildingRelease.value = true;
-  projectStore.setRunning(true); // 显示日志区
+  releaseAction.value = install ? 'build-install' : 'build';
+  releaseResult.value = null;
+  projectStore.setRunning(true);
+  projectStore.switchToRunLog();
+  const infoRequest = releaseInfoRequest;
 
   try {
     message.info('开始 Release 编译...');
-    const result = await window.electronAPI.buildRelease(projectStore.selectedProject.path);
+    const result = await window.electronAPI.buildRelease(path);
+    if (result.project && infoRequest === releaseInfoRequest) {
+      releaseInfoRequest++;
+      loadingReleaseInfo.value = false;
+      releaseInfo.value = result.project;
+    }
 
-    if (result.success) {
-      message.success('Release 编译成功！APK 文件夹已打开');
+    if (!result.success) {
+      message.error(`Release 打包失败：${result.error}`);
+      return;
+    }
+
+    releaseResult.value = { projectPath: path, branch: result.project.branch, apks: result.apks };
+    if (result.apks.some(apk => !['matched', 'signed'].includes(apk.signing))) {
+      message.warning('Release 打包完成，请查看 APK 签名校验结果');
     } else {
-      message.error('Release 编译失败: ' + result.error);
+      message.success('Release 打包完成');
+    }
+    if (!install) return;
+
+    const installableApks = result.apks.filter(canInstallReleaseApk);
+    if (installableApks.length === 0) {
+      releaseResult.value.installMessage = { type: 'warning', text: 'APK 未签名或签名校验失败，无法安装' };
+    } else if (result.apks.length === 1) {
+      await installReleaseApk(installableApks[0], devices);
+    } else {
+      releaseResult.value.installMessage = { type: 'info', text: '本次生成了多个 APK，请选择要安装的 APK' };
     }
   } catch (error) {
     message.error('操作失败: ' + error.message);
   } finally {
-    buildingRelease.value = false;
-    // 编译完成后保持日志区显示，用户可手动关闭
+    releaseAction.value = null;
+  }
+}
+
+async function installReleaseApk(apk, devices = [...projectStore.selectedDevices]) {
+  if (!devices.length || installingRelease.value || !canInstallReleaseApk(apk)) return;
+  installingRelease.value = true;
+  const result = releaseResult.value;
+  result.installMessage = { type: 'info', text: `正在 ${devices.length} 台设备上安装并启动应用…` };
+
+  try {
+    const outcomes = await window.electronAPI.installApk(apk.path, devices, true, apk.packageName);
+    const installFailed = outcomes.filter(device => !device.success).map(device => device.deviceId);
+    const launchFailed = outcomes.filter(device => device.success && !device.launched).map(device => device.deviceId);
+    const launched = outcomes.filter(device => device.launched).length;
+    const details = [`已安装并启动 ${launched}/${devices.length} 台`];
+    if (installFailed.length) details.push(`安装失败：${installFailed.join('、')}`);
+    if (launchFailed.length) details.push(`已安装，启动失败：${launchFailed.join('、')}`);
+    result.installMessage = { type: launched === devices.length ? 'success' : 'warning', text: details.join('；') };
+  } catch (error) {
+    result.installMessage = { type: 'error', text: `Release 安装失败：${error.message}` };
+  } finally {
+    installingRelease.value = false;
+  }
+}
+
+async function showReleaseApk(apkPath) {
+  try {
+    await window.electronAPI.showApkInFolder(apkPath);
+  } catch (error) {
+    message.error(`无法在资源管理器中打开 APK：${error.message}`);
+  }
+}
+
+async function copyReleaseApkPath(apkPath) {
+  try {
+    await navigator.clipboard.writeText(apkPath);
+    message.success('已复制 APK 路径');
+  } catch (error) {
+    message.error(`复制 APK 路径失败：${error.message}`);
   }
 }
 
@@ -294,6 +478,67 @@ async function stopLogcat() {
 
 :global(.ant-theme-dark) .tool-section h4 {
   color: rgba(255, 255, 255, 0.95);
+}
+
+.release-result {
+  margin-top: 12px;
+}
+
+.release-project-info,
+.release-info-field,
+.release-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.release-project-info {
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+
+.release-info-field {
+  gap: 6px;
+  min-width: 0;
+}
+
+.release-info-field :deep(.ant-tag) {
+  max-width: 100%;
+  margin-inline-end: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.release-actions {
+  gap: 8px;
+}
+
+.release-artifact + .release-artifact {
+  margin-top: 12px;
+}
+
+.apk-signature {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.apk-signature :deep(.ant-tag) {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.apk-signature details { min-width: 0; font-size: 12px; }
+.apk-signature summary { cursor: pointer; color: #4096ff; }
+
+.release-apk-path {
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .blinking-dot {

@@ -1,16 +1,50 @@
 <template>
-  <div class="git-panel-container">
+  <div class="git-panel-container" :class="{ expanded }" @keydown.esc="expanded = false">
     <!-- 工具栏 -->
     <div class="git-toolbar">
-      <a-space>
+      <a-radio-group v-model:value="view" size="small" class="git-views">
+        <a-radio-button value="staging"><DiffOutlined /> 暂存区</a-radio-button>
+        <a-radio-button value="tree"><BranchesOutlined /> Git 树</a-radio-button>
+        <a-radio-button value="terminal" :disabled="!project || project.isApkOnly"><CodeOutlined /> Terminal</a-radio-button>
+      </a-radio-group>
+      <template v-if="view === 'tree'">
+        <a-select
+          class="branch-filter"
+          size="small"
+          show-search
+          option-filter-prop="label"
+          aria-label="筛选提交历史"
+          :value="history.ref"
+          :options="historyOptions"
+          :dropdown-match-select-width="320"
+          :disabled="!project || !!historyLoading"
+          @change="refName => loadHistory({ refName })"
+        />
+        <a-button
+          size="small" :icon="h(ReloadOutlined)" :loading="historyLoading === 'fetch'"
+          :disabled="!project || !!historyLoading" @click="loadHistory({ refresh: true })"
+          title="获取远程分支并刷新提交树"
+        >
+          刷新树
+        </a-button>
+      </template>
+      <template v-else-if="view === 'terminal'">
+        <span class="terminal-shell" :title="project?.path">PowerShell</span>
+        <a-button size="small" type="text" title="清空终端" :icon="h(ClearOutlined)" @click="terminal?.clear()" />
+        <a-button v-if="terminal?.running" size="small" type="text" title="结束终端"
+          :icon="h(DeleteOutlined)" @click="terminal.stop()" />
+        <a-button v-else size="small" type="text" title="重新启动终端" :loading="!terminal || terminal.starting"
+          :icon="h(ReloadOutlined)" @click="terminal?.start()" />
+      </template>
+      <a-space v-else wrap class="staging-actions">
         <!-- 当前分支显示 -->
         <a-dropdown :trigger="['click']">
-          <a-button size="small" :icon="h(BranchesOutlined)">
-            {{ currentBranch || '未知分支' }}
+          <a-button size="small" :icon="h(BranchesOutlined)" class="checkout-button" :title="currentBranch">
+            <span class="checkout-name">{{ currentBranch || '未知分支' }}</span>
             <DownOutlined style="font-size: 10px; margin-left: 4px;" />
           </a-button>
           <template #overlay>
-            <a-menu @click="handleBranchAction">
+            <a-menu style="max-height: 65vh; overflow-y: auto" @click="handleBranchAction">
               <a-menu-item-group title="本地分支">
                 <a-menu-item
                   v-for="branch in localBranches"
@@ -40,14 +74,33 @@
         <a-button size="small" :icon="h(PushpinOutlined)" @click="showPushDialog" :loading="pushing" :disabled="!hasChanges">
           Push
         </a-button>
-        <a-button size="small" :icon="h(ReloadOutlined)" @click="refreshGitStatus" :loading="loading">
+        <a-button size="small" :icon="h(ReloadOutlined)" @click="refreshWorkspace" :loading="loading">
           刷新
         </a-button>
       </a-space>
+      <a-button
+        v-if="view !== 'staging'" size="small" type="text"
+        :icon="h(expanded ? FullscreenExitOutlined : FullscreenOutlined)"
+        :title="expanded ? '还原视图' : '展开视图'"
+        @click="toggleExpanded"
+      />
     </div>
 
-    <!-- Git 状态区 -->
-    <div class="git-content">
+    <KeepAlive>
+      <ProjectTerminal
+        v-if="activeView === 'terminal' && project && !project.isApkOnly"
+        :key="project.path" ref="terminal" :project-path="project.path"
+      />
+    </KeepAlive>
+    <GitCommitTree
+      v-if="view === 'tree' && project"
+      :key="project.id"
+      :history="history"
+      :loading="historyLoading"
+      :error="historyError"
+      @more="loadHistory({ more: true })"
+    />
+    <div v-else-if="view === 'staging' || !project" class="git-content">
       <a-spin :spinning="loading" tip="正在获取 Git 状态...">
         <div v-if="!project" class="empty-state">
           <FolderOpenOutlined style="font-size: 48px; opacity: 0.3;" />
@@ -193,10 +246,15 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, h } from 'vue';
+import { ref, shallowRef, computed, watch, h, defineAsyncComponent } from 'vue';
 import { message } from 'ant-design-vue';
 import {
   BranchesOutlined,
+  CodeOutlined,
+  ClearOutlined,
+  DeleteOutlined,
+  FullscreenOutlined,
+  FullscreenExitOutlined,
   ReloadOutlined,
   FolderOpenOutlined,
   CheckCircleOutlined,
@@ -207,7 +265,9 @@ import {
   DownOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
+import GitCommitTree from './GitCommitTree.vue';
 
+const ProjectTerminal = defineAsyncComponent(() => import('./ProjectTerminal.vue'));
 const projectStore = useProjectStore();
 
 // 状态
@@ -224,6 +284,15 @@ const remoteBranches = ref([]);
 const remoteUrl = ref('');
 const pushDialogVisible = ref(false);
 const targetRemoteBranch = ref('');
+const view = ref('staging');
+const activeView = computed(() => projectStore.activeLogTab === 'git' ? view.value : null);
+const terminal = ref(null);
+const expanded = ref(false);
+const emptyHistory = { ref: '', commits: [], refs: [] };
+const history = shallowRef(emptyHistory);
+const historyLoading = ref('');
+const historyError = ref('');
+let historyRequest = 0;
 
 // 计算属性
 const project = computed(() => projectStore.selectedProject);
@@ -240,42 +309,101 @@ const stagedChanges = computed(() => {
   return gitChanges.value.filter(file => stagedFiles.value.has(file.path));
 });
 
-// 监听项目切换
-watch(project, (newProject) => {
-  if (newProject) {
-    refreshGitStatus();
-    loadBranches();
-  } else {
+const historyOptions = computed(() => {
+  const options = [{ value: '', label: '全部分支' }];
+  for (const [kind, label] of [['heads', '本地分支'], ['remotes', '远程分支'], ['tags', '标签']]) {
+    const entries = history.value.refs.filter(item => item.kind === kind);
+    if (!entries.length) continue;
+    options.push({
+      label,
+      options: entries.map(item => ({ value: item.ref, label: item.current ? `${item.name}（当前）` : item.name }))
+    });
+  }
+  return options;
+});
+
+async function loadHistory({ refresh = false, more = false, refName = history.value.ref } = {}) {
+  if (!project.value || historyLoading.value) return;
+  const request = ++historyRequest;
+  const previous = history.value;
+  historyLoading.value = refresh ? 'fetch' : more ? 'more' : 'read';
+  historyError.value = '';
+  try {
+    const result = await window.electronAPI.getGitHistory(project.value.path, {
+      refresh, ref: refName,
+      offset: more ? previous.commits.length : 0,
+      lastHash: more ? previous.commits.at(-1)?.hash : undefined
+    });
+    if (request !== historyRequest) return;
+    if (!result.success) throw new Error(result.error);
+    if (more) result.commits = previous.commits.concat(result.commits);
+    if (!refresh) result.warning = previous.warning;
+    history.value = result;
+    if (refName && !result.ref) message.info('该分支或标签已删除，已显示全部分支');
+    else if (refresh && !result.warning) message.success('Git 树已刷新');
+  } catch (error) {
+    if (request === historyRequest) historyError.value = error.message;
+  } finally {
+    if (request === historyRequest) historyLoading.value = '';
+  }
+}
+
+function refreshWorkspace() {
+  refreshGitStatus();
+  loadBranches();
+}
+
+function toggleExpanded() {
+  expanded.value = !expanded.value;
+  terminal.value?.focus();
+}
+
+watch([project, activeView], ([selected, mode], [previous]) => {
+  historyRequest++;
+  historyLoading.value = '';
+  historyError.value = '';
+  if (selected !== previous) {
+    history.value = emptyHistory;
     gitChanges.value = [];
     stagedFiles.value.clear();
+    commitMessage.value = '';
     currentBranch.value = '';
     localBranches.value = [];
     remoteBranches.value = [];
+    remoteUrl.value = '';
+    pushDialogVisible.value = false;
   }
+  if (!selected || selected.isApkOnly || mode === 'staging') expanded.value = false;
+  if (!selected || selected.isApkOnly) {
+    view.value = 'staging';
+    return;
+  }
+  if (mode === 'tree') loadHistory();
+  if (mode === 'staging') refreshWorkspace();
 }, { immediate: true });
 
 // 刷新 Git 状态
 async function refreshGitStatus() {
-  if (!project.value) {
-    return;
-  }
-
+  const selected = project.value;
+  if (!selected) return;
   loading.value = true;
   try {
-    const result = await window.electronAPI.getGitStatus(project.value.path);
+    const result = await window.electronAPI.getGitStatus(selected.path);
+    if (project.value !== selected) return;
 
     if (result.success) {
       gitChanges.value = result.changes || [];
-      currentBranch.value = result.branch || project.value.gitBranch || '';
+      currentBranch.value = result.branch || selected.gitBranch || '';
     } else {
       message.error('获取 Git 状态失败: ' + result.error);
       gitChanges.value = [];
     }
   } catch (error) {
+    if (project.value !== selected) return;
     message.error('获取 Git 状态失败: ' + error.message);
     gitChanges.value = [];
   } finally {
-    loading.value = false;
+    if (project.value === selected) loading.value = false;
   }
 }
 
@@ -286,7 +414,9 @@ async function loadBranches() {
   }
 
   try {
-    const result = await window.electronAPI.getGitBranches(project.value.path);
+    const selected = project.value;
+    const result = await window.electronAPI.getGitBranches(selected.path);
+    if (project.value !== selected) return;
 
     if (result.success) {
       localBranches.value = result.localBranches || [];
@@ -312,16 +442,19 @@ function handleBranchAction({ key }) {
 
 // 切换到本地分支
 async function switchBranch(branchName) {
-  if (!project.value || branchName === currentBranch.value) {
+  const targetProject = project.value;
+  if (!targetProject || branchName === currentBranch.value) {
     return;
   }
 
   loading.value = true;
   try {
-    const result = await window.electronAPI.gitCheckoutBranch(project.value.path, branchName);
+    const result = await window.electronAPI.gitCheckoutBranch(targetProject.path, branchName);
 
     if (result.success) {
       message.success(`已切换到分支: ${branchName}`);
+      projectStore.updateProject(targetProject.id, { gitBranch: branchName });
+      if (project.value?.id !== targetProject.id) return;
       currentBranch.value = branchName;
       await refreshGitStatus();
     } else {
@@ -336,17 +469,21 @@ async function switchBranch(branchName) {
 
 // 检出远程分支
 async function checkoutRemoteBranch(branchName) {
-  if (!project.value) {
+  const targetProject = project.value;
+  if (!targetProject) {
     return;
   }
 
   loading.value = true;
   try {
-    const result = await window.electronAPI.gitCheckoutRemoteBranch(project.value.path, branchName);
+    const result = await window.electronAPI.gitCheckoutRemoteBranch(targetProject.path, branchName);
 
     if (result.success) {
       message.success(`已检出远程分支: ${branchName}`);
-      currentBranch.value = branchName.replace('origin/', '');
+      const localBranch = branchName.replace('origin/', '');
+      projectStore.updateProject(targetProject.id, { gitBranch: localBranch });
+      if (project.value?.id !== targetProject.id) return;
+      currentBranch.value = localBranch;
       await loadBranches();
       await refreshGitStatus();
     } else {
@@ -550,14 +687,75 @@ async function openFile(filePath) {
 .git-panel-container {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  container-type: inline-size;
   background: #1f1f1f;
 }
 
+.git-panel-container.expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+}
+
 .git-toolbar {
-  padding: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
   border-bottom: 1px solid #3c3c3c;
   background: #252526;
+}
+
+.git-views {
+  flex: none;
+  white-space: nowrap;
+}
+
+.terminal-shell {
+  margin-left: auto;
+  color: #aebccc;
+  font-size: 12px;
+}
+
+@container (max-width: 520px) {
+  .git-views:has([value="tree"]:checked), .staging-actions {
+    flex-basis: 100%;
+  }
+  .terminal-shell {
+    font-size: 0;
+  }
+}
+
+.git-views :deep(.ant-radio-button-wrapper-checked) {
+  background: #203a55;
+  border-color: #3975ad;
+  color: #c4e2ff;
+}
+
+.branch-filter {
+  min-width: 96px;
+  flex: 1;
+  max-width: 340px;
+  margin-right: auto;
+}
+
+.checkout-button {
+  display: inline-flex;
+  align-items: center;
+}
+
+.checkout-name {
+  max-width: clamp(92px, 100cqw - 513px, 320px);
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+@container (max-width: 615px) {
+  .checkout-name { max-width: clamp(92px, 100cqw - 285px, 320px); }
 }
 
 .git-content {

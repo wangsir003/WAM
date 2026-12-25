@@ -70,8 +70,8 @@
             <ApartmentOutlined class="tree-view-icon" />
           </div>
         </a-tooltip>
-        <a-tooltip :title="project?.gitRemote ? 'Git 变更管理' : '项目未关联 Git 仓库'">
-          <div class="git-view-btn" @click="openGitPanel" :class="{ 'disabled': !project || !project?.gitRemote }">
+        <a-tooltip :title="hasGit ? 'Git 更改与提交树' : '项目未关联 Git 仓库'">
+          <div class="git-view-btn" @click="openGitPanel" :class="{ disabled: !hasGit }">
             <GitlabOutlined class="git-view-icon" />
           </div>
         </a-tooltip>
@@ -161,8 +161,15 @@
       />
     </div>
 
-    <!-- 应用管理按钮始终显示 -->
-    <a-space v-if="project">
+    <a-space v-if="project" wrap>
+      <a-button
+        :icon="h(PlayCircleFilled)"
+        :loading="launching"
+        :disabled="!canLaunch"
+        @click="launchApp"
+      >
+        启动应用
+      </a-button>
       <a-button
         :icon="h(ClearOutlined)"
         :disabled="!project.packageName || !hasSelectedDevices"
@@ -219,11 +226,14 @@ import { useProjectStore } from '@/stores/project';
 const projectStore = useProjectStore();
 const building = ref(false);
 const installing = ref(false);
+const launching = ref(false);
 const capturingLog = ref(false);
 const detailExpanded = ref(false); // 默认收起
 
 const project = computed(() => projectStore.selectedProject);
+const hasGit = computed(() => !!(project.value?.gitBranch || project.value?.gitRemote));
 const hasSelectedDevices = computed(() => projectStore.selectedDevices.length > 0);
+const canLaunch = computed(() => hasSelectedDevices.value && !!(project.value?.packageName || project.value?.isApkOnly));
 
 // 复制到剪贴板
 function copyToClipboard(text) {
@@ -302,8 +312,11 @@ async function installApkToDevices(apkPath, deviceIds, autoLaunch = false, packa
 
     const successCount = results.filter(r => r.success).length;
     const failCount = results.length - successCount;
+    const launchFailures = results.filter(r => r.launched === false);
 
-    if (failCount === 0) {
+    if (launchFailures.length) {
+      message.warning(`安装成功 ${successCount}/${results.length} 台，启动失败：${launchFailures.map(r => r.deviceId).join('、')}`);
+    } else if (failCount === 0) {
       if (autoLaunch) {
         message.success(`成功安装并启动到 ${successCount} 个设备`);
       } else {
@@ -314,6 +327,39 @@ async function installApkToDevices(apkPath, deviceIds, autoLaunch = false, packa
     }
   } finally {
     installing.value = false;
+  }
+}
+
+async function launchApp() {
+  if (!canLaunch.value || launching.value) return;
+  const selected = project.value;
+  const devices = [...projectStore.selectedDevices];
+  launching.value = true;
+  try {
+    let packageName = selected.packageName;
+    if (!packageName && selected.isApkOnly) {
+      const info = await window.electronAPI.parseProjectInfo(selected.path);
+      packageName = info.packageName;
+      if (!packageName) {
+        message.error('无法识别 APK 包名');
+        return;
+      }
+      projectStore.updateProject(selected.id, { packageName });
+    }
+
+    const results = await window.electronAPI.appOperation('launch', packageName, devices);
+    const failed = results.filter(result => !result.success);
+    if (!failed.length) {
+      message.success(`已在 ${devices.length} 台设备上启动应用`);
+    } else if (devices.length === 1) {
+      message.error(`启动失败：${failed[0].error}`);
+    } else {
+      message.warning(`启动成功 ${results.length - failed.length}/${devices.length} 台，失败设备：${failed.map(item => item.deviceId).join('、')}`);
+    }
+  } catch (error) {
+    message.error(`启动应用失败：${error.message}`);
+  } finally {
+    launching.value = false;
   }
 }
 
@@ -668,7 +714,7 @@ function openGitPanel() {
     return;
   }
 
-  if (!project.value.gitRemote) {
+  if (!hasGit.value) {
     message.warning('该项目未关联 Git 仓库');
     return;
   }
@@ -677,8 +723,6 @@ function openGitPanel() {
   projectStore.setActiveLogTab('git');
   // 设置运行状态，显示右侧区域
   projectStore.setRunning(true);
-
-  message.success(`正在加载 Git 变更管理...`);
 }
 </script>
 

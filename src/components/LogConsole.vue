@@ -70,8 +70,9 @@
     <!-- 类树结构视图 -->
     <ClassTreeView v-else-if="activeTab === 'classTree'" />
 
-    <!-- Git 变更视图 -->
-    <GitPanel v-else-if="activeTab === 'git'" />
+    <KeepAlive>
+      <GitPanel v-if="activeTab === 'git'" />
+    </KeepAlive>
   </div>
 </template>
 

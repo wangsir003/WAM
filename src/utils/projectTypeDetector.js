@@ -68,9 +68,10 @@ export class ProjectTypeDetectorManager {
     }
 
     // 通过 Electron API 调用检测逻辑
-    if (window.electronAPI && window.electronAPI.detectProjectType) {
+    const electronAPI = globalThis.window?.electronAPI;
+    if (electronAPI?.detectProjectType) {
       try {
-        const type = await window.electronAPI.detectProjectType(projectPath, projectInfo);
+        const type = await electronAPI.detectProjectType(projectPath, projectInfo);
         return type || ProjectType.OTHER;
       } catch (error) {
         console.error('项目类型检测失败:', error);

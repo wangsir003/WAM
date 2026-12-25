@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 编译与安装
   buildProject: (projectPath) => ipcRenderer.invoke('build-project', projectPath),
+  getReleaseProject: (projectPath, refresh = false) => ipcRenderer.invoke('get-release-project', projectPath, refresh),
   buildRelease: (projectPath) => ipcRenderer.invoke('build-release', projectPath),
   installApk: (apkPath, devices, autoLaunch, packageName) =>
     ipcRenderer.invoke('install-apk', { apkPath, devices, autoLaunch, packageName }),
@@ -45,6 +46,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 系统操作
   openFolder: (folderPath) => ipcRenderer.invoke('open-folder', folderPath),
+  showApkInFolder: (apkPath) => ipcRenderer.invoke('show-apk-in-folder', apkPath),
 
   // V2 新增功能
   adbConnectWifi: (ipAddress) => ipcRenderer.invoke('adb-connect-wifi', ipAddress),
@@ -108,8 +110,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 获取项目类树结构
   getProjectClassTree: (projectPath) => ipcRenderer.invoke('get-project-class-tree', projectPath),
 
+  // 项目终端
+  openTerminal: options => ipcRenderer.invoke('terminal-open', options),
+  writeTerminal: (id, data) => ipcRenderer.send('terminal-input', id, data),
+  resizeTerminal: (id, cols, rows) => ipcRenderer.send('terminal-resize', id, cols, rows),
+  closeTerminal: id => ipcRenderer.send('terminal-close', id),
+  onTerminalOutput: (id, callback) => {
+    const listener = (_event, sessionId, output) => {
+      if (sessionId === id) callback(output);
+    };
+    ipcRenderer.on('terminal-output', listener);
+    return () => ipcRenderer.removeListener('terminal-output', listener);
+  },
+
   // Git 操作
   getGitStatus: (projectPath) => ipcRenderer.invoke('get-git-status', projectPath),
+  getGitHistory: (projectPath, options) => ipcRenderer.invoke('get-git-history', projectPath, options),
   getGitBranches: (projectPath) => ipcRenderer.invoke('get-git-branches', projectPath),
   gitCheckoutBranch: (projectPath, branchName) => ipcRenderer.invoke('git-checkout-branch', projectPath, branchName),
   gitCheckoutRemoteBranch: (projectPath, branchName) => ipcRenderer.invoke('git-checkout-remote-branch', projectPath, branchName),

@@ -33,13 +33,14 @@
   "license": "MIT",
   "dependencies": {
     "@ant-design/icons-vue": "^7.0.1",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "ant-design-vue": "^4.1.0",
     "app-info-parser": "^1.1.6",
+    "node-pty": "1.1.0",
     "pinia": "^2.1.7",
     "vue": "^3.4.0",
-    "vuedraggable": "^4.1.0",
-    "xterm": "^5.3.0",
-    "xterm-addon-fit": "^0.8.0"
+    "vuedraggable": "^4.1.0"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.0.0",
@@ -55,6 +56,9 @@
   "build": {
     "appId": "com.wam.app",
     "productName": "WAM",
+    "asarUnpack": [
+      "node_modules/node-pty/**/*"
+    ],
     "directories": {
       "output": "pkg",
       "buildResources": "build"
@@ -64,7 +68,9 @@
       "electron/**/*",
       "package.json",
       "!**/*.map",
-      "!**/node_modules/**",
+      "!node_modules/{@ant-design,@vue,@xterm,ant-design-vue,vue,vue-demi,vuedraggable,pinia}/**",
+      "!node_modules/node-pty/{deps,src,third_party,build,scripts,typings,node_modules}/**",
+      "!node_modules/node-pty/prebuilds/!(win32-x64)/**",
       "!src/**",
       "!.vscode/**",
       "!*.md"

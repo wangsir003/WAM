@@ -189,7 +189,7 @@
             :key="device.address"
             color="blue"
             class="device-tag"
-            @click="quickConnect(device.address)"
+            @click="connectAddress(device.address)"
           >
             <ThunderboltOutlined /> {{ device.address }}
           </a-tag>
@@ -197,7 +197,7 @@
 
         <a-divider v-if="scannedDevices.length > 0" type="vertical" style="height: 24px; margin: 0 8px;" />
 
-        <div class="ip-input-group">
+        <div class="ip-input-group" @click="handleIpClick">
           <a-input
             ref="ip1Ref"
             v-model:value="ip1"
@@ -250,7 +250,7 @@
             :maxlength="5"
             style="width: 50px"
             :disabled="connecting"
-            @keydown.enter="connectWifi"
+            @keydown="handleIpKeydown($event, 5)"
           />
         </div>
         <a-button
@@ -438,7 +438,7 @@
             :key="device.address"
             color="blue"
             class="device-tag"
-            @click="quickConnect(device.address)"
+            @click="connectAddress(device.address)"
           >
             <ThunderboltOutlined /> {{ device.address }}
           </a-tag>
@@ -446,7 +446,7 @@
 
         <a-divider v-if="scannedDevices.length > 0" type="vertical" style="height: 24px; margin: 0 8px;" />
 
-        <div class="ip-input-group">
+        <div class="ip-input-group" @click="handleIpClick">
           <a-input
             ref="ip1Ref"
             v-model:value="ip1"
@@ -499,7 +499,7 @@
             :maxlength="5"
             style="width: 50px"
             :disabled="connecting"
-            @keydown.enter="connectWifi"
+            @keydown="handleIpKeydown($event, 5)"
           />
         </div>
         <a-button
@@ -886,6 +886,7 @@ const ip2Ref = ref(null);
 const ip3Ref = ref(null);
 const ip4Ref = ref(null);
 const portRef = ref(null);
+const addressInputs = [ip1Ref, ip2Ref, ip3Ref, ip4Ref, portRef];
 
 // 自定义设备名称相关
 const editNameModalVisible = ref(false);
@@ -893,38 +894,25 @@ const editingDevice = ref(null);
 const customDeviceName = ref('');
 const deviceCustomNames = ref({});
 
-// 初始化时加载保存的投屏工具类型和自定义设备名称
-onMounted(async () => {
+// 初始化时加载自定义设备名称
+onMounted(() => {
   try {
-    const stored = localStorage.getItem('wam_screen_mirror_type');
-    if (stored) {
-      screenMirrorType.value = stored;
-      await window.electronAPI.setScreenMirrorType(stored);
-    } else {
-      // 获取当前类型
-      const result = await window.electronAPI.getScreenMirrorType();
-      if (result.success) {
-        screenMirrorType.value = result.type;
-      }
-    }
-
-    // 加载自定义设备名称
     const savedNames = localStorage.getItem('wam_device_custom_names');
     if (savedNames) {
       deviceCustomNames.value = JSON.parse(savedNames);
     }
   } catch (error) {
-    console.error('加载投屏工具类型失败:', error);
+    console.error('加载自定义设备名称失败:', error);
   }
 });
 
 // 切换投屏工具类型
 async function handleMirrorTypeChange() {
+  const type = screenMirrorType.value;
   try {
-    const result = await window.electronAPI.setScreenMirrorType(screenMirrorType.value);
+    const result = await window.electronAPI.setScreenMirrorType(type);
     if (result.success) {
-      localStorage.setItem('wam_screen_mirror_type', screenMirrorType.value);
-      message.success(`已切换到 ${screenMirrorType.value === 'scrcpy' ? 'Scrcpy' : 'QtScrcpy'}`);
+      message.success(`已切换到 ${type === 'scrcpy' ? 'Scrcpy' : 'QtScrcpy'}`);
     } else {
       message.error('切换失败: ' + result.error);
     }
@@ -1030,94 +1018,64 @@ async function scanDevices() {
   }
 }
 
-// 快速连接（点击扫描结果）
-async function quickConnect(address) {
+// 手动输入和扫描结果共用连接超时，刷新设备列表不占用连接按钮。
+async function connectAddress(address) {
+  if (connecting.value) return;
   connecting.value = true;
-
+  let timer;
   try {
-    const result = await window.electronAPI.adbConnectWifi(address);
+    const timeout = new Promise(resolve => {
+      timer = setTimeout(() => resolve({ success: false, error: '连接超时，请重试' }), 4900);
+    });
+    const result = await Promise.race([window.electronAPI.adbConnectWifi(address), timeout]);
 
     if (result.success) {
       message.success(`已连接到 ${address}`);
       // 只移除已连接的设备，保留其他扫描结果以便逐个连接
       scannedDevices.value = scannedDevices.value.filter((device) => device.address !== address);
-      // 刷新设备列表
-      await refreshDevices();
+      void refreshDevices();
     } else {
       message.error('连接失败: ' + (result.error || result.output));
     }
   } catch (error) {
     message.error('操作失败: ' + error.message);
   } finally {
+    clearTimeout(timer);
     connecting.value = false;
   }
 }
 
-// 处理IP输入（自动跳转到下一个输入框）
 function handleIpInput(event, position) {
-  const value = event.target.value;
-
-  // 只允许输入数字
-  const numValue = value.replace(/\D/g, '');
-
-  // 更新对应的ref值
-  switch(position) {
-    case 1: ip1.value = numValue; break;
-    case 2: ip2.value = numValue; break;
-    case 3: ip3.value = numValue; break;
-    case 4: ip4.value = numValue; break;
-  }
-
-  // 如果输入了3位数字或者输入的值>=100，自动跳转到下一个输入框
-  if (numValue.length === 3 || parseInt(numValue) >= 100) {
-    focusNextInput(position);
-  }
-
-  // 尝试从IP逆推序号
+  const segments = [ip1, ip2, ip3, ip4];
+  segments[position - 1].value = event.target.value.replace(/\D/g, '');
   detectBranchFromIp();
 }
 
-// 处理IP输入框的键盘事件
-function handleIpKeydown(event, position) {
+function handleIpClick(event) {
   const input = event.target;
-  const value = input.value;
-
-  // 按下点号，跳到下一个输入框
-  if (event.key === '.') {
-    event.preventDefault();
-    focusNextInput(position);
-  }
-
-  // 在空输入框按退格，跳到上一个输入框
-  if (event.key === 'Backspace' && value === '' && position > 1) {
-    event.preventDefault();
-    focusPrevInput(position);
-  }
-
-  // 按下冒号，跳到端口输入框
-  if (event.key === ':') {
-    event.preventDefault();
-    portRef.value?.focus();
-  }
+  if (!(input instanceof HTMLInputElement) || input.selectionStart !== input.selectionEnd) return;
+  input.setSelectionRange(input.value.length, input.value.length);
 }
 
-// 聚焦到下一个输入框
-function focusNextInput(position) {
-  switch(position) {
-    case 1: ip2Ref.value?.focus(); break;
-    case 2: ip3Ref.value?.focus(); break;
-    case 3: ip4Ref.value?.focus(); break;
-    case 4: portRef.value?.focus(); break;
+function handleIpKeydown(event, position) {
+  if (event.isComposing) return;
+  const { key } = event;
+  let target;
+  if (key === '.' || key === 'ArrowRight' || key === 'ArrowDown') {
+    target = addressInputs[position];
+  } else if (key === 'ArrowLeft' || key === 'ArrowUp' || (key === 'Backspace' && !event.target.value)) {
+    target = addressInputs[position - 2];
+  } else if (key === ':') {
+    target = portRef;
+  } else if (key === 'Enter' && position === addressInputs.length) {
+    connectWifi();
+    return;
+  } else {
+    return;
   }
-}
 
-// 聚焦到上一个输入框
-function focusPrevInput(position) {
-  switch(position) {
-    case 2: ip1Ref.value?.focus(); break;
-    case 3: ip2Ref.value?.focus(); break;
-    case 4: ip3Ref.value?.focus(); break;
-  }
+  event.preventDefault();
+  target?.value?.focus({ cursor: 'end' });
 }
 
 // WiFi 连接
@@ -1145,30 +1103,7 @@ async function connectWifi() {
     return;
   }
 
-  const wifiAddress = `${ip1.value}.${ip2.value}.${ip3.value}.${ip4.value}:${port.value}`;
-
-  connecting.value = true;
-  try {
-    const result = await window.electronAPI.adbConnectWifi(wifiAddress);
-
-    if (result.success) {
-      message.success('WiFi 连接成功！');
-      // 清空输入框
-      ip1.value = '';
-      ip2.value = '';
-      ip3.value = '';
-      ip4.value = '';
-      port.value = '5555';
-      // 刷新设备列表
-      await refreshDevices();
-    } else {
-      message.error('WiFi 连接失败: ' + (result.error || result.output));
-    }
-  } catch (error) {
-    message.error('操作失败: ' + error.message);
-  } finally {
-    connecting.value = false;
-  }
+  await connectAddress(`${segments.join('.')}:${port.value}`);
 }
 
 // 断开单个 WiFi 设备
@@ -1252,10 +1187,13 @@ function getBatteryColor(level) {
   return 'error';
 }
 
+let refreshRequest = 0;
 async function refreshDevices() {
+  const request = ++refreshRequest;
   refreshing.value = true;
   try {
     const result = await window.electronAPI.getAdbDevices();
+    if (request !== refreshRequest) return;
 
     if (result.success) {
       projectStore.setDevices(result.devices);
@@ -1279,10 +1217,11 @@ async function refreshDevices() {
       projectStore.setDevices([]);
     }
   } catch (error) {
+    if (request !== refreshRequest) return;
     message.error('刷新设备失败: ' + error.message);
     projectStore.setDevices([]);
   } finally {
-    refreshing.value = false;
+    if (request === refreshRequest) refreshing.value = false;
   }
 }
 
@@ -1486,17 +1425,17 @@ function getClassName(fullPath) {
 }
 
 async function handleScrcpy(deviceId) {
+  const type = screenMirrorType.value;
   scrcpyLoading[deviceId] = true;
 
   try {
-    // 使用新的统一投屏 API
-    const result = await window.electronAPI.startScreenMirror(deviceId);
+    const result = await window.electronAPI.startScreenMirror(deviceId, type);
 
     if (result.success) {
       if (result.reused) {
         message.success(`设备 ${deviceId} 的投屏窗口已恢复到前台`);
       } else {
-        const toolName = screenMirrorType.value === 'scrcpy' ? 'Scrcpy' : 'QtScrcpy';
+        const toolName = type === 'scrcpy' ? 'Scrcpy' : 'QtScrcpy';
         message.success(`设备 ${deviceId} 的 ${toolName} 投屏已启动`);
       }
     } else {

@@ -4,14 +4,16 @@ import { createHash } from 'crypto';
 import { readFile, readdir, stat, writeFile, mkdir, unlink, access } from 'fs/promises';
 import { createWriteStream } from 'fs';
 import { join, basename, dirname, isAbsolute, relative } from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { homedir, networkInterfaces } from 'os';
 import { existsSync } from 'fs';
 import { promisify } from 'util';
 import { ScreenMirrorManager, ScreenMirrorType } from './screenMirrorStrategy.js';
 import { projectTypeDetector } from './projectTypeDetector.js';
-import { commitGitFiles, readGitChanges } from './gitService.js';
+import { commitGitFiles, readGitChanges, readGitHead, readGitHistory } from './gitService.js';
+import { buildReleaseApks, readReleaseProject } from './releaseProject.mjs';
 import { registerRobotSetupIpc } from './robotSetupIpc.mjs';
+import { registerProjectTerminal } from './projectTerminal.mjs';
 import {
   buildScanTargets,
   createTaskLimiter,
@@ -276,6 +278,9 @@ function createWindow() {
   }
 
   mainWindow = new BrowserWindow(windowOptions);
+  const indexPath = join(__dirname, '../dist/index.html');
+  const devUrl = 'http://localhost:5888/';
+  registerProjectTerminal(mainWindow.webContents, isDev ? devUrl : pathToFileURL(indexPath).href);
 
   // 添加错误处理
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {
@@ -283,11 +288,10 @@ function createWindow() {
   });
 
   if (isDev) {
-    mainWindow.loadURL('http://localhost:5888');
+    mainWindow.loadURL(devUrl);
     mainWindow.webContents.openDevTools();
   } else {
     // 打包后加载 dist/index.html
-    const indexPath = join(__dirname, '../dist/index.html');
     console.log('Loading index.html from:', indexPath);
     mainWindow.loadFile(indexPath).catch(err => {
       console.error('Failed to load index.html:', err);
@@ -384,13 +388,16 @@ ipcMain.handle('parse-project-info', async (event, projectPath) => {
     type: null  // 添加项目类型
   };
 
+  if (/\.apk$/i.test(projectPath) && (await stat(projectPath).catch(() => null))?.isFile()) {
+    const appInfo = await extractAppInfoFromApk(projectPath);
+    return { ...result, ...appInfo, type: 'apk', isApkOnly: true };
+  }
+
   try {
-    // 解析 Git 信息
+    // 本地仓库可能还未配置 origin，也可以查看提交树。
+    result.gitBranch = await readGitHead(projectPath);
     const gitRemote = await executeCommand('git', ['config', '--get', 'remote.origin.url'], projectPath);
     result.gitRemote = gitRemote.trim();
-
-    const gitBranch = await executeCommand('git', ['branch', '--show-current'], projectPath);
-    result.gitBranch = gitBranch.trim();
   } catch (error) {
     console.log('Git 信息获取失败（可能不是 Git 仓库）:', error.message);
   }
@@ -532,76 +539,75 @@ ipcMain.handle('build-project', async (event, projectPath) => {
   });
 });
 
+async function launchInstalledApp(deviceId, packageName) {
+  if (typeof packageName !== 'string' || !/^[a-zA-Z][\w.]*$/.test(packageName)) {
+    throw new Error('无法识别 APK 包名');
+  }
+
+  const adbShell = ['-s', deviceId, 'shell'];
+  const launcherIntent = [
+    '--user', 'current',
+    '-a', 'android.intent.action.MAIN',
+    '-c', 'android.intent.category.LAUNCHER'
+  ];
+  // 以设备当前启用的桌面入口为准，保留 activity-alias。
+  const query = await executeCommandWithTimeout('adb', [
+    ...adbShell, 'cmd', 'package', 'query-activities', '--components', ...launcherIntent, '-p', packageName
+  ], 10_000);
+  if (query.error?.killed) throw new Error(`查询 ${packageName} 的桌面入口超时`);
+  if (!query.success) throw new Error(query.output.trim() || query.error.message);
+  const component = query.output.split(/\r?\n/).map(line => line.trim())
+    .find(line => line.startsWith(`${packageName}/`) && /^[\w.]+\/[\w.$]+$/.test(line));
+  if (!component) throw new Error(`${packageName} 没有可用的桌面入口`);
+
+  // 桌面点击使用 NEW_TASK | RESET_TASK_IF_NEEDED，已有任务可以直接回到前台。
+  const start = await executeCommandWithTimeout('adb', [
+    ...adbShell, 'am', 'start', '-W', ...launcherIntent, '-f', '0x10200000', '-n', component.replaceAll('$', '\\$')
+  ], 30_000);
+  if (start.error?.killed || /^Status:\s*timeout\b/im.test(start.output)) {
+    throw new Error(`等待 ${packageName} 启动超时`);
+  }
+  if (!start.success || !/^Status:\s*ok\s*$/im.test(start.output)) {
+    throw new Error(start.output.trim() || start.error?.message || '系统未确认应用启动');
+  }
+}
+
 // 6. 安装 APK 到设备
 ipcMain.handle('install-apk', async (event, { apkPath, devices, autoLaunch = false, packageName = null }) => {
   const results = [];
+  const log = (type, data) => {
+    if (!event.sender.isDestroyed()) event.sender.send('log-output', { type, data });
+  };
+  if (autoLaunch && !packageName) {
+    packageName = (await extractAppInfoFromApk(apkPath))?.packageName;
+  }
 
   for (const deviceId of devices) {
-    mainWindow.webContents.send('log-output', {
-      type: 'stdout',
-      data: `\n正在安装到设备 ${deviceId}...\n`
-    });
+    log('stdout', `\n正在安装到设备 ${deviceId}...\n`);
+    try {
+      const output = await executeCommandStreamed('adb', ['-s', deviceId, 'install', '-r', apkPath], null, data => {
+        log('stdout', data.toString());
+      });
+      if (!/^Success\s*$/m.test(output)) throw new Error(output.trim() || 'ADB 未确认安装成功');
+    } catch (error) {
+      log('error', `✗ 设备 ${deviceId} 安装失败: ${error.message}\n`);
+      results.push({ deviceId, success: false, error: error.message });
+      continue;
+    }
+
+    log('success', `✓ 设备 ${deviceId} 安装成功\n`);
+    const result = { deviceId, success: true };
+    results.push(result);
+    if (!autoLaunch) continue;
 
     try {
-      const output = await executeCommandStreamed('adb', ['-s', deviceId, 'install', '-r', apkPath], null, (data) => {
-        mainWindow.webContents.send('log-output', {
-          type: 'stdout',
-          data: data.toString()
-        });
-      });
-
-      if (output.includes('Success')) {
-        mainWindow.webContents.send('log-output', {
-          type: 'success',
-          data: `✓ 设备 ${deviceId} 安装成功\n`
-        });
-        results.push({ deviceId, success: true });
-
-        // 如果启用自动启动且有包名
-        if (autoLaunch && packageName) {
-          try {
-            mainWindow.webContents.send('log-output', {
-              type: 'stdout',
-              data: `正在启动应用 ${packageName}...\n`
-            });
-
-            // 启动应用的主 Activity
-            await executeCommand('adb', [
-              '-s',
-              deviceId,
-              'shell',
-              'monkey',
-              '-p',
-              packageName,
-              '-c',
-              'android.intent.category.LAUNCHER',
-              '1'
-            ]);
-
-            mainWindow.webContents.send('log-output', {
-              type: 'success',
-              data: `✓ 设备 ${deviceId} 应用已启动\n`
-            });
-          } catch (launchError) {
-            mainWindow.webContents.send('log-output', {
-              type: 'warning',
-              data: `⚠ 设备 ${deviceId} 启动应用失败: ${launchError.message}\n`
-            });
-          }
-        }
-      } else {
-        mainWindow.webContents.send('log-output', {
-          type: 'error',
-          data: `✗ 设备 ${deviceId} 安装失败\n`
-        });
-        results.push({ deviceId, success: false, error: output });
-      }
+      await launchInstalledApp(deviceId, packageName);
+      result.launched = true;
+      log('success', `✓ 设备 ${deviceId} 已从桌面入口启动 ${packageName}\n`);
     } catch (error) {
-      mainWindow.webContents.send('log-output', {
-        type: 'error',
-        data: `✗ 设备 ${deviceId} 安装失败: ${error.message}\n`
-      });
-      results.push({ deviceId, success: false, error: error.message });
+      result.launched = false;
+      result.launchError = error.message;
+      log('warning', `⚠ 设备 ${deviceId} 启动应用失败: ${error.message}\n`);
     }
   }
 
@@ -610,32 +616,32 @@ ipcMain.handle('install-apk', async (event, { apkPath, devices, autoLaunch = fal
 
 // 7. 应用管理操作
 ipcMain.handle('app-operation', async (event, { operation, packageName, devices }) => {
-  const commands = {
-    clear: ['shell', 'pm', 'clear'],
-    stop: ['shell', 'am', 'force-stop'],
-    uninstall: ['uninstall']
+  const operations = {
+    launch: deviceId => launchInstalledApp(deviceId, packageName),
+    clear: deviceId => executeCommand('adb', ['-s', deviceId, 'shell', 'pm', 'clear', packageName]),
+    stop: deviceId => executeCommand('adb', ['-s', deviceId, 'shell', 'am', 'force-stop', packageName]),
+    uninstall: deviceId => executeCommand('adb', ['-s', deviceId, 'uninstall', packageName])
   };
 
-  const cmd = commands[operation];
-  if (!cmd) {
+  if (!Object.hasOwn(operations, operation)) {
     return { success: false, error: '未知操作' };
   }
 
   const results = [];
 
   for (const deviceId of devices) {
-    const args = ['-s', deviceId, ...cmd, packageName];
-
     mainWindow.webContents.send('log-output', {
       type: 'stdout',
-      data: `\n执行 ${operation} 操作于设备 ${deviceId}...\n`
+      data: operation === 'launch'
+        ? `\n正在设备 ${deviceId} 上启动 ${packageName}...\n`
+        : `\n执行 ${operation} 操作于设备 ${deviceId}...\n`
     });
 
     try {
-      const output = await executeCommand('adb', args);
+      const output = await operations[operation](deviceId);
       mainWindow.webContents.send('log-output', {
         type: 'success',
-        data: `✓ 设备 ${deviceId} 操作成功\n${output}\n`
+        data: `✓ 设备 ${deviceId} 操作成功\n${output || ''}\n`
       });
       results.push({ deviceId, success: true });
     } catch (error) {
@@ -654,6 +660,16 @@ ipcMain.handle('app-operation', async (event, { operation, packageName, devices 
 ipcMain.handle('open-folder', async (event, folderPath) => {
   const { shell } = await import('electron');
   shell.openPath(folderPath);
+});
+
+ipcMain.handle('show-apk-in-folder', async (event, apkPath) => {
+  if (typeof apkPath !== 'string' || !isAbsolute(apkPath) || !/\.apk$/i.test(apkPath)) {
+    throw new Error('无效的 APK 路径');
+  }
+  if (!(await stat(apkPath).catch(() => null))?.isFile()) {
+    throw new Error('APK 文件不存在');
+  }
+  shell.showItemInFolder(apkPath);
 });
 
 // ==================== 工具函数 ====================
@@ -700,7 +716,7 @@ function executeCommandWithTimeout(command, args, timeout) {
 // 执行命令并流式传输输出
 function executeCommandStreamed(command, args, cwd = null, onData = null) {
   return new Promise((resolve, reject) => {
-    const process = spawn(command, args, { cwd, shell: true });
+    const process = spawn(command, args, { cwd, windowsHide: true });
     let output = '';
 
     process.stdout.on('data', (data) => {
@@ -1206,6 +1222,7 @@ async function extractAppInfoFromApk(apkPath) {
     }
 
     const appInfo = {
+      packageName: result.package,
       appName: result.application?.label?.[0] || result.label || null,
       appIcon: null
     };
@@ -1278,64 +1295,28 @@ async function findLatestApk(dirPath) {
 
 // ==================== V2 新增功能 ====================
 
-// 9. 编译 Release 版本并打开文件夹
+ipcMain.handle('get-release-project', (_event, projectPath, refresh) => readReleaseProject(projectPath, refresh));
+
+// 9. 一次 Gradle 调用获取变体签名报告并打包，再独立验证实际 APK。
 ipcMain.handle('build-release', async (event, projectPath) => {
-  const gradlewPath = join(projectPath, 'gradlew.bat');
-
-  return new Promise((resolve) => {
-    const process = spawn(gradlewPath, ['assembleRelease'], {
-      cwd: projectPath,
-      shell: true
-    });
-
-    process.stdout.on('data', (data) => {
-      mainWindow.webContents.send('log-output', {
-        type: 'stdout',
-        data: data.toString()
-      });
-    });
-
-    process.stderr.on('data', (data) => {
-      mainWindow.webContents.send('log-output', {
-        type: 'stderr',
-        data: data.toString()
-      });
-    });
-
-    process.on('close', async (code) => {
-      if (code === 0) {
-        mainWindow.webContents.send('log-output', {
-          type: 'success',
-          data: '\n✓ RELEASE BUILD SUCCESSFUL\n'
-        });
-
-        try {
-          // 查找并打开 Release APK 所在文件夹
-          const releasePath = join(projectPath, 'app/build/outputs/apk/release');
-          await shell.openPath(releasePath);
-
-          const apkPath = await findLatestApk(releasePath);
-          resolve({ success: true, apkPath, releasePath });
-        } catch (error) {
-          resolve({ success: true, message: '编译成功，但无法打开文件夹' });
-        }
-      } else {
-        mainWindow.webContents.send('log-output', {
-          type: 'error',
-          data: `\n✗ RELEASE BUILD FAILED (exit code: ${code})\n`
-        });
-        resolve({ success: false, error: `编译失败 (exit code: ${code})` });
-      }
-    });
-
-    process.on('error', (error) => {
-      mainWindow.webContents.send('log-output', {
-        type: 'error',
-        data: `\n✗ 执行失败: ${error.message}\n`
-      });
-      resolve({ success: false, error: error.message });
-    });
-  });
+  const log = (type, data) => {
+    if (!event.sender.isDestroyed()) event.sender.send('log-output', { type, data });
+  };
+  try {
+    const result = await buildReleaseApks(projectPath, log);
+    for (const apk of result.apks) {
+      const { status, store, reason } = apk.verification;
+      if (status === 'matched') log('success', `✓ APK 签名证书与 ${store} 匹配\n`);
+      else if (status === 'signed') log('success', '✓ APK 签名有效，未能比对签名文件\n');
+      else log('warning', `⚠ ${reason || 'APK 签名证书与 ' + store + ' 不匹配'}\n`);
+      log('stdout', apk.path + '\n');
+    }
+    log('success', '\n✓ Release 打包完成\n');
+    return { success: true, ...result };
+  } catch (error) {
+    log('error', `\n✗ Release 打包失败: ${error.message}\n`);
+    return { success: false, error: error.message };
+  }
 });
 
 // 10. ADB WiFi 连接
@@ -1346,9 +1327,11 @@ ipcMain.handle('adb-connect-wifi', async (event, ipAddress) => {
       data: `\n正在连接到 ${ipAddress}...\n`
     });
 
-    const output = await executeCommand('adb', ['connect', ipAddress]);
-
-    const success = output.includes('connected');
+    // 为 IPC 和界面恢复留出时间，超时只终止这一次 adb connect。
+    const { success: completed, output, error } = await executeCommandWithTimeout('adb', ['connect', ipAddress], 4500);
+    if (error?.killed) throw new Error('连接超时，请重试');
+    if (error && !output.trim()) throw error;
+    const success = completed && isAdbConnectSuccess(output);
 
     mainWindow.webContents.send('log-output', {
       type: success ? 'success' : 'error',
@@ -3713,6 +3696,17 @@ ipcMain.handle('get-git-status', async (event, projectPath) => {
       error: error.message,
       changes: []
     };
+  }
+});
+
+ipcMain.handle('get-git-history', async (_event, projectPath, options) => {
+  try {
+    if (!existsSync(join(projectPath, '.git'))) {
+      return { success: false, error: '当前项目不是 Git 仓库' };
+    }
+    return { success: true, ...await readGitHistory(projectPath, options) };
+  } catch (error) {
+    return { success: false, error: error.stderr?.trim() || error.message };
   }
 });
 
