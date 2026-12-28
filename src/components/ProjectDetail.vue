@@ -7,7 +7,7 @@
         <span v-else class="app-symbol"><AndroidFilled /></span>
         <span class="headline">
           <span class="project-name">
-            <strong class="ws-truncate">{{ project?.appName || project?.customName || project?.name || '未选择项目' }}</strong>
+            <strong class="ws-truncate">{{ project ? projectTitle(project) : '未选择项目' }}</strong>
             <DownOutlined v-if="project" :class="{ rotated: detailExpanded }" />
           </span>
           <span class="project-subtitle ws-truncate" :title="project?.packageName || project?.path">
@@ -29,16 +29,17 @@
         </a-button>
       </div>
       <div class="ws-actions run-actions">
-        <div class="run-group">
+        <RunStopButton v-if="run.active" />
+        <div v-else class="run-group">
           <a-button v-if="project && !project.isApkOnly" class="icon-run-button" title="编译、安装并启动"
-            :icon="h(CaretRightFilled)" :loading="building" :disabled="!hasSelectedDevices" @click="buildAndInstall">运行</a-button>
+            :icon="h(CaretRightFilled)" :disabled="!hasSelectedDevices" @click="buildAndInstall">运行</a-button>
           <a-button class="icon-stop-button" title="停止应用" aria-label="停止应用"
             :disabled="!canManage" @click="stopApp">
             <template #icon><i class="stop-square" /></template>
           </a-button>
         </div>
-        <a-button type="text" :icon="h(UploadOutlined)" title="安装 APK 并启动应用" :loading="installing"
-          :disabled="!hasSelectedDevices" @click="selectAndInstallApk">安装 APK</a-button>
+        <a-button type="text" :icon="h(UploadOutlined)" title="安装 APK 并启动应用"
+          :disabled="!hasSelectedDevices || !!run.active" @click="selectAndInstallApk">安装 APK</a-button>
         <a-button type="text" v-if="project" :icon="h(PlayCircleOutlined)" :loading="launching" :disabled="!canLaunch"
           title="启动设备上已安装的应用" @click="launchApp">启动应用</a-button>
         <a-button type="text" v-if="!capture" :icon="h(FileTextOutlined)" :disabled="!hasSelectedDevices" @click="captureLog">抓取日志</a-button>
@@ -59,6 +60,11 @@
       </div>
     </div>
 
+    <div v-if="run.active" class="run-status" role="status">
+      <LoadingOutlined />
+      <span class="ws-truncate" :title="run.active.title">{{ run.active.title }}</span>
+      <span>{{ run.status }}</span>
+    </div>
     <div v-if="capture" class="capture-state">
       <span class="ws-dot"></span>
       <span class="ws-truncate" :title="capture.savePath">{{ capture.starting ? '准备抓取' : '正在抓取' }} · {{ capture.packageName }} · {{ capture.deviceId }}</span>
@@ -81,14 +87,16 @@ import { message, Modal } from 'ant-design-vue';
 import {
   UploadOutlined, CopyOutlined, FolderOpenOutlined, BranchesOutlined, ClearOutlined, CloseCircleOutlined,
   DeleteOutlined, DownOutlined, FileTextOutlined, ApartmentOutlined, PlayCircleOutlined, AndroidFilled,
-  CaretRightFilled
+  CaretRightFilled, LoadingOutlined
 } from '@ant-design/icons-vue';
+import RunStopButton from './RunStopButton.vue';
+import { useProjectRun } from '@/stores/projectRun';
 import { useDeviceLogs } from '@/stores/deviceLogs';
 import { useProjectStore } from '@/stores/project';
+import { projectTitle } from '@/utils/projectNavigation';
 
 const projectStore = useProjectStore();
-const building = ref(false);
-const installing = ref(false);
+const run = useProjectRun();
 const launching = ref(false);
 const logs = useDeviceLogs();
 const capture = computed(() => logs.active.capture);
@@ -119,81 +127,22 @@ function openFolder() {
   window.electronAPI.openFolder(project.value.path);
 }
 
-// 一键打包并安装
 async function buildAndInstall() {
-  if (!hasSelectedDevices.value) {
-    message.warning('请先选择至少一个设备');
-    return;
-  }
-
-  building.value = true;
-  projectStore.setRunning(true); // 开始运行
-  projectStore.switchToRunLog(); // 自动切换到运行日志
-
-  try {
-    message.info('开始编译项目...');
-    const { path: projectPath, packageName } = project.value;
-    const result = await window.electronAPI.buildProject(projectPath);
-
-    if (result.success) {
-      message.success('编译成功，开始安装并运行...');
-      const apkPath = result.apkPath;
-      const selectedDeviceIds = [...projectStore.selectedDevices];
-
-      await installApkToDevices(apkPath, selectedDeviceIds, packageName);
-    } else {
-      message.error('编译失败: ' + result.error);
-    }
-  } catch (error) {
-    message.error('操作失败: ' + error.message);
-  } finally {
-    building.value = false;
-    // 3秒后自动关闭日志区（可选）
-    // setTimeout(() => projectStore.setRunning(false), 3000);
-  }
+  if (!hasSelectedDevices.value || !project.value || run.active) return;
+  const feedback = await run.start('debug');
+  if (feedback) message[feedback.type](feedback.text);
 }
 
-// 选择并安装 APK
 async function selectAndInstallApk() {
-  if (!hasSelectedDevices.value) {
-    message.warning('请先选择至少一个设备');
-    return;
-  }
-
+  if (!hasSelectedDevices.value || run.active) return;
   try {
-    const selectedProject = project.value;
-    const apkPath = selectedProject?.isApkOnly
-      ? selectedProject.path
-      : await window.electronAPI.selectApkFile();
-
-    if (!apkPath) return;
-
-    const selectedDeviceIds = [...projectStore.selectedDevices];
-    await installApkToDevices(apkPath, selectedDeviceIds);
+    const selected = project.value;
+    const path = selected?.isApkOnly ? selected.path : await window.electronAPI.selectApkFile();
+    if (!path || selected !== project.value) return;
+    const feedback = await run.start('apk', { apk: { path } });
+    if (feedback) message[feedback.type](feedback.text);
   } catch (error) {
-    message.error('安装失败: ' + error.message);
-  }
-}
-
-// 安装 APK 到设备
-async function installApkToDevices(apkPath, deviceIds, packageName = null) {
-  installing.value = true;
-  try {
-    const results = await projectStore.installApk(apkPath, deviceIds, packageName);
-
-    const successCount = results.filter(r => r.success).length;
-    const failCount = results.length - successCount;
-    const launchFailures = results.filter(r => r.launched === false);
-
-    if (launchFailures.length) {
-      message.warning(`安装成功 ${successCount}/${results.length} 台，启动失败：${launchFailures.map(r => r.deviceId).join('、')}`);
-    } else if (failCount === 0) {
-      message.success(`成功安装并启动到 ${successCount} 个设备`);
-    } else {
-      message.warning(`${successCount} 个设备安装成功，${failCount} 个设备失败`);
-    }
-  } finally {
-    installing.value = false;
+    message.error('安装失败：' + error.message);
   }
 }
 
@@ -546,13 +495,20 @@ function openGitPanel() {
 .run-actions .ant-btn-text :deep(.anticon + span) { margin-inline-start: 6px; }
 .run-actions .ant-btn { height: 34px; }
 .run-group .icon-stop-button { width: 34px; }
+.run-actions .run-stop { min-width: 118px; }
+.run-status {
+  display: flex; align-items: center; gap: 8px; padding: 8px var(--ws-pad);
+  border-top: 1px solid var(--ws-line); font-size: 12px; color: var(--ws-accent);
+}
+.run-status .ws-truncate { color: var(--ws-title); }
+.run-status > :last-child { margin-left: auto; flex: none; }
 .project-grid .icon-run-button:not(:disabled) {
   background: #197952;
   color: #fff;
   border-color: transparent;
 }
 .project-grid .icon-run-button:not(:disabled):hover { background: #209c6b; color: white; }
-.project-grid .icon-stop-button:not(:disabled) { color: var(--ws-danger); }
+.run-group .icon-stop-button:not(:disabled) { color: var(--ws-danger); }
 .stop-square { display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: currentColor; }
 .shortcuts { grid-area: tools; justify-self: end; gap: 2px; }
 .ws-panel .shortcuts .ant-btn { padding-inline: 8px; color: var(--ws-muted); }

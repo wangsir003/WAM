@@ -12,6 +12,9 @@ export interface ClassDocument {
   packageName: string;
   filePath: string;
   projectPath?: string;
+  relativePath?: string;
+  sourceRoot?: string;
+  line?: number;
 }
 
 export const MatchType = {
@@ -19,7 +22,9 @@ export const MatchType = {
   PREFIX: 'prefix',
   CAMEL_HUMPS: 'camel',
   CONTAINS: 'contains',
-  SUBSEQUENCE: 'subsequence'
+  SUBSEQUENCE: 'subsequence',
+  WILDCARD: 'wildcard',
+  PATH: 'path'
 } as const;
 
 export type MatchTypeValue = typeof MatchType[keyof typeof MatchType];
@@ -302,6 +307,36 @@ class SearchScorer {
   }
 }
 
+/** The optional line suffix is a navigation target, never part of the class name. */
+export function parseClassQuery(text: string) {
+  const trimmed = text.trim();
+  const line = trimmed.match(/:(\d{1,8})$/);
+  const query = line ? trimmed.slice(0, -line[0].length).trim() : trimmed;
+  return { query, line: line ? Math.max(1, Number(line[1])) : undefined };
+}
+
+// Match '*' as an arbitrary span without compiling user input into a regular expression.
+function matchWildcard(pattern: string, name: string): [number, number][] | null {
+  const ranges: [number, number][] = [];
+  const lower = name.toLowerCase();
+  let cursor = 0;
+  for (const fragment of pattern.toLowerCase().split('*')) {
+    if (!fragment) continue;
+    const at = lower.indexOf(fragment, cursor);
+    if (at < 0) return null;
+    cursor = at + fragment.length;
+    ranges.push([at, cursor]);
+  }
+  return ranges;
+}
+
+function hasQualifier(qualifier: string, doc: ClassDocument, fileQuery: boolean) {
+  const path = doc.filePath.replace(/\\/g, '/');
+  const value = fileQuery ? path.slice(0, path.lastIndexOf('/') + 1).replace(/\//g, '.') : doc.packageName;
+  if (!qualifier.includes('*')) return value.toLowerCase().includes(qualifier);
+  return !!matchWildcard(qualifier, value);
+}
+
 export class ClassSearchEngine {
   private documents: ClassDocument[] = [];
   private scorer = new SearchScorer();
@@ -311,12 +346,41 @@ export class ClassSearchEngine {
   }
 
   search(pattern: string, currentProjectPath?: string, limit: number = 50): SearchResult[] {
-    const normalizedPattern = pattern.trim();
-    if (!normalizedPattern || limit <= 0) return [];
+    const { query } = parseClassQuery(pattern);
+    if (!query || limit <= 0) return [];
 
+    // A query may be a qualified class, a pasted source path, or several name fragments.
+    const extension = query.match(/\.(kt|java)$/i)?.[0].toLowerCase();
+    const normalized = (extension ? query.slice(0, -extension.length) : query).replace(/[\\/]/g, '.');
+    const splitAt = normalized.lastIndexOf('.');
+    const qualifier = splitAt < 0 ? '' : normalized.slice(0, splitAt).toLowerCase();
+    const name = normalized.slice(splitAt + 1).trim().replace(/\s+/g, '*');
+    const wildcard = name.includes('*');
+    const fileQuery = /[\\/]/.test(query);
     const results: SearchResult[] = [];
     for (const doc of this.documents) {
-      const result = this.scorer.calculateScore(normalizedPattern, doc, currentProjectPath);
+      if (extension && !doc.filePath.toLowerCase().endsWith(extension)) continue;
+      if (qualifier && !hasQualifier(qualifier, doc, fileQuery)) continue;
+      let result: SearchResult | null = null;
+      if (wildcard || (!name && qualifier)) {
+        const highlights = matchWildcard(name, doc.simpleName);
+        if (highlights) {
+          const prefix = highlights[0]?.[0] === 0;
+          result = { ...doc, score: prefix ? 700 : 600, matchType: MatchType.WILDCARD, highlights };
+        }
+      } else if (name) {
+        result = this.scorer.calculateScore(name, doc, currentProjectPath);
+      }
+      if (!result) {
+        // A Kotlin file may declare several classes with names unrelated to the filename.
+        const file = doc.filePath.split(/[\\/]/).pop()?.replace(/\.(java|kt)$/i, '');
+        const sameFile = name && file?.toLowerCase() === name.toLowerCase();
+        const inPackage = !extension && !wildcard && normalized.length > 2
+          && doc.packageName.toLowerCase().includes(normalized.toLowerCase());
+        if (sameFile || inPackage) {
+          result = { ...doc, score: sameFile ? 500 : 100, matchType: MatchType.PATH, highlights: [] };
+        }
+      }
       if (result) results.push(result);
     }
 

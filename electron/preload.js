@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 设备管理
   getAdbDevices: () => ipcRenderer.invoke('get-adb-devices'),
+  runAdbCommand: request => ipcRenderer.invoke('adb-command-run', request),
+  stopAdbCommand: () => ipcRenderer.invoke('adb-command-stop'),
 
   // 机器人配置向导
   openRobotRegistration: () => ipcRenderer.invoke('robot-setup-open-registration'),
@@ -34,11 +36,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // 编译与安装
-  buildProject: (projectPath) => ipcRenderer.invoke('build-project', projectPath),
+  buildProject: (projectPath, runId) => ipcRenderer.invoke('build-project', projectPath, runId),
   getReleaseProject: (projectPath, refresh = false) => ipcRenderer.invoke('get-release-project', projectPath, refresh),
-  buildRelease: (projectPath) => ipcRenderer.invoke('build-release', projectPath),
-  installApk: (apkPath, devices, autoLaunch, packageName) =>
-    ipcRenderer.invoke('install-apk', { apkPath, devices, autoLaunch, packageName }),
+  buildRelease: (projectPath, runId) => ipcRenderer.invoke('build-release', projectPath, runId),
+  installApk: (apkPath, devices, autoLaunch, packageName, runId) =>
+    ipcRenderer.invoke('install-apk', { apkPath, devices, autoLaunch, packageName }, runId),
+  stopProjectRun: runId => ipcRenderer.invoke('stop-project-run', runId),
 
   // 应用操作
   appOperation: (operation, packageName, devices) =>
@@ -80,7 +83,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 日志监听
   onLogOutput: (callback) => {
-    ipcRenderer.on('log-output', (event, data) => callback(data));
+    const listener = (_, data) => callback(data);
+    ipcRenderer.on('log-output', listener);
+    return () => ipcRenderer.removeListener('log-output', listener);
   },
 
   removeLogListener: () => {
@@ -109,6 +114,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 获取项目类树结构
   getProjectClassTree: (projectPath) => ipcRenderer.invoke('get-project-class-tree', projectPath),
+  readClassSource: (projectPath, filePath) => ipcRenderer.invoke('read-class-source', projectPath, filePath),
 
   // 项目终端
   openTerminal: options => ipcRenderer.invoke('terminal-open', options),
@@ -126,16 +132,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Git 操作
   getGitStatus: (projectPath) => ipcRenderer.invoke('get-git-status', projectPath),
   getGitHistory: (projectPath, options) => ipcRenderer.invoke('get-git-history', projectPath, options),
-  getGitBranches: (projectPath) => ipcRenderer.invoke('get-git-branches', projectPath),
+  getGitBranches: (projectPath, options) => ipcRenderer.invoke('get-git-branches', projectPath, options),
+  gitCreateBranch: (projectPath, name, options) => ipcRenderer.invoke('git-create-branch', projectPath, name, options),
+  gitRenameBranch: (projectPath, from, name) => ipcRenderer.invoke('git-rename-branch', projectPath, from, name),
   gitCheckoutBranch: (projectPath, branchName) => ipcRenderer.invoke('git-checkout-branch', projectPath, branchName),
-  gitCheckoutRemoteBranch: (projectPath, branchName) => ipcRenderer.invoke('git-checkout-remote-branch', projectPath, branchName),
+  gitCheckoutRemoteBranch: (projectPath, branchName, localName) => ipcRenderer.invoke('git-checkout-remote-branch', projectPath, branchName, localName),
   gitCommit: (projectPath, files, message) => ipcRenderer.invoke('git-commit', projectPath, files, message),
   gitPull: (projectPath) => ipcRenderer.invoke('git-pull', projectPath),
-  gitPush: (projectPath, localBranch, remoteBranch) => ipcRenderer.invoke('git-push', projectPath, localBranch, remoteBranch),
+  gitPush: (projectPath, localBranch, remoteBranch, remote) => ipcRenderer.invoke('git-push', projectPath, localBranch, remoteBranch, remote),
   openDiffTool: (projectPath, filePath) => ipcRenderer.invoke('open-diff-tool', { projectPath, filePath }),
   openFile: (projectPath, filePath) => ipcRenderer.invoke('open-file', { projectPath, filePath }),
 
-  // ChatGPT 配置
-  loadChatGPTConfig: () => ipcRenderer.invoke('load-chatgpt-config'),
-  saveChatGPTConfig: (config) => ipcRenderer.invoke('save-chatgpt-config', config)
+  providerConfig: (client, action, input) => ipcRenderer.invoke('provider-config', client, action, input)
 });

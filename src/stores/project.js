@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { ref, computed, nextTick } from 'vue';
+import { ref, computed } from 'vue';
 import { ProjectType } from '../utils/projectTypeDetector.js';
 
 export const useProjectStore = defineStore('project', () => {
@@ -137,14 +137,6 @@ export const useProjectStore = defineStore('project', () => {
     }
   }
 
-  async function installApk(apkPath, deviceIds, packageName) {
-    setRunning(true);
-    switchToRunLog();
-    // 日志面板按需挂载，等它注册 IPC 监听后再开始安装。
-    await nextTick();
-    return window.electronAPI.installApk(apkPath, deviceIds, true, packageName);
-  }
-
   // 切换到 Git 视图
   function switchToGitView() {
     if (activeLogTab.value !== 'git') {
@@ -269,7 +261,6 @@ export const useProjectStore = defineStore('project', () => {
     clearSelectedDevices,
     setRunning,
     switchToRunLog,
-    installApk,
     switchToGitView,
     setActiveLogTab,
     saveProjectOrder,

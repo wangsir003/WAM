@@ -3,7 +3,8 @@
     <header class="ws-header">
       <h2 class="ws-heading"><InboxOutlined />Release 打包</h2>
       <div class="ws-actions">
-        <a-button v-if="projectPath" type="text" size="small" title="用 Gradle 重新检测签名配置"
+        <RunStopButton v-if="releaseAction" size="small" />
+        <a-button v-else-if="projectPath" type="text" size="small" title="用 Gradle 重新检测签名配置"
           :loading="loadingReleaseInfo" :icon="h(ReloadOutlined)" :disabled="releaseBusy" @click="refreshReleaseProject(true)">刷新配置</a-button>
       </div>
     </header>
@@ -21,11 +22,12 @@
           <span v-else class="ws-subtle">选择 Android 项目后可打包</span>
         </div>
         <div class="ws-actions release-actions">
-          <a-button title="一键 Release 打包" :loading="releaseAction === 'build'"
+          <a-button title="一键 Release 打包" :loading="releaseAction === 'release'"
             :disabled="!projectPath || releaseBusy" @click="buildRelease(false)">仅打包</a-button>
-          <a-button type="primary" :icon="h(RocketOutlined)" :loading="releaseAction === 'build-install'"
+          <a-button type="primary" :icon="h(RocketOutlined)" :loading="releaseAction === 'release-install'"
+            title="打包期间可修改勾选，开始安装时以最新勾选的在线设备为准"
             :disabled="!projectPath || !hasSelectedDevices || releaseBusy" @click="buildRelease(true)">
-            打包、安装并启动{{ hasSelectedDevices ? `（${projectStore.selectedDevices.length} 台）` : '' }}
+            {{ releaseAction === 'release-install' && run.active.targetCount ? '安装并启动中' : '打包、安装并启动' }}{{ releaseCount ? `（${releaseCount} 台）` : '' }}
           </a-button>
         </div>
       </div>
@@ -102,6 +104,8 @@ import {
   PlayCircleOutlined,
   PauseCircleOutlined
 } from '@ant-design/icons-vue';
+import RunStopButton from './RunStopButton.vue';
+import { canInstallReleaseApk, useProjectRun } from '@/stores/projectRun';
 import { useDeviceLogs } from '@/stores/deviceLogs';
 import { useProjectStore } from '@/stores/project';
 
@@ -122,11 +126,12 @@ watch(multiConnectOpen, open => {
 }, { flush: 'post' });
 
 // 状态
-const releaseAction = ref(null);
-const installingRelease = ref(false);
+const run = useProjectRun();
+const releaseAction = computed(() => run.active?.kind.startsWith('release') && run.sameProject ? run.active.kind : null);
+const releaseCount = computed(() => releaseAction.value === 'release-install' && run.active.targetCount
+  ? run.active.targetCount : projectStore.selectedDevices.length);
 const releaseInfo = ref(null);
 const loadingReleaseInfo = ref(false);
-const releaseResult = ref(null);
 const selectedLogcatDevice = ref(null);
 const logs = useDeviceLogs();
 const monitor = computed(() => logs.active.monitor);
@@ -142,8 +147,8 @@ watch(() => [projectStore.devices, projectStore.selectedDevices.slice(), monitor
 
 // 计算属性
 const projectPath = computed(() => projectStore.selectedProject?.isApkOnly ? null : projectStore.selectedProject?.path);
-const releaseBusy = computed(() => !!releaseAction.value || installingRelease.value);
-const visibleReleaseResult = computed(() => releaseResult.value?.projectPath === projectPath.value ? releaseResult.value : null);
+const releaseBusy = computed(() => !!run.active);
+const visibleReleaseResult = computed(() => run.releaseResult?.projectPath === projectPath.value ? run.releaseResult : null);
 const releaseSigningVariants = computed(() => Object.entries(releaseInfo.value?.signing ?? {}));
 const signingStates = {
   detected: { label: '检测到签名配置', color: 'processing' },
@@ -181,86 +186,27 @@ async function refreshReleaseProject(refresh = false) {
 
 watch([projectPath, () => projectStore.selectedProject?.gitBranch], () => refreshReleaseProject(), { immediate: true });
 
-function canInstallReleaseApk(apk) {
-  return ['matched', 'signed', 'unavailable'].includes(apk.signing);
-}
-
 async function buildRelease(install) {
-  const path = projectPath.value;
-  if (!path) {
-    message.warning('请先选择一个项目');
-    return;
-  }
-  if (releaseBusy.value) return;
-  const devices = install ? [...projectStore.selectedDevices] : [];
-  if (install && !devices.length) {
-    message.warning('请先选择至少一个设备');
-    return;
-  }
-
-  releaseAction.value = install ? 'build-install' : 'build';
-  releaseResult.value = null;
-  projectStore.setRunning(true);
-  projectStore.switchToRunLog();
+  if (!projectPath.value || releaseBusy.value || (install && !hasSelectedDevices.value)) return;
   const infoRequest = releaseInfoRequest;
-
-  try {
-    message.info('开始 Release 编译...');
-    const result = await window.electronAPI.buildRelease(path);
-    if (result.project && infoRequest === releaseInfoRequest) {
+  const feedback = await run.start(install ? 'release-install' : 'release', {
+    onReleaseBuilt(info, apks) {
+      if (install && apks.some(apk => apk.signing === 'unavailable')) {
+        message.warning('Release 打包完成，请查看 APK 签名校验结果');
+      }
+      if (infoRequest !== releaseInfoRequest) return;
       releaseInfoRequest++;
       loadingReleaseInfo.value = false;
-      releaseInfo.value = result.project;
+      releaseInfo.value = info;
     }
-
-    if (!result.success) {
-      message.error(`Release 打包失败：${result.error}`);
-      return;
-    }
-
-    releaseResult.value = { projectPath: path, branch: result.project.branch, apks: result.apks };
-    if (result.apks.some(apk => !['matched', 'signed'].includes(apk.signing))) {
-      message.warning('Release 打包完成，请查看 APK 签名校验结果');
-    } else {
-      message.success('Release 打包完成');
-    }
-    if (!install) return;
-
-    const installableApks = result.apks.filter(canInstallReleaseApk);
-    if (installableApks.length === 0) {
-      releaseResult.value.installMessage = { type: 'warning', text: 'APK 未签名或签名校验失败，无法安装' };
-    } else if (result.apks.length === 1) {
-      await installReleaseApk(installableApks[0], devices);
-    } else {
-      releaseResult.value.installMessage = { type: 'info', text: '本次生成了多个 APK，请选择要安装的 APK' };
-    }
-  } catch (error) {
-    message.error('操作失败: ' + error.message);
-  } finally {
-    releaseAction.value = null;
-  }
+  });
+  if (feedback) message[feedback.type](feedback.text);
 }
 
-async function installReleaseApk(apk, devices = [...projectStore.selectedDevices]) {
-  if (!devices.length || installingRelease.value || !canInstallReleaseApk(apk)) return;
-  installingRelease.value = true;
-  const result = releaseResult.value;
-  result.installMessage = { type: 'info', text: `正在 ${devices.length} 台设备上安装并启动应用…` };
-
-  try {
-    const outcomes = await projectStore.installApk(apk.path, devices, apk.packageName);
-    const installFailed = outcomes.filter(device => !device.success).map(device => device.deviceId);
-    const launchFailed = outcomes.filter(device => device.success && !device.launched).map(device => device.deviceId);
-    const launched = outcomes.filter(device => device.launched).length;
-    const details = [`已安装并启动 ${launched}/${devices.length} 台`];
-    if (installFailed.length) details.push(`安装失败：${installFailed.join('、')}`);
-    if (launchFailed.length) details.push(`已安装，启动失败：${launchFailed.join('、')}`);
-    result.installMessage = { type: launched === devices.length ? 'success' : 'warning', text: details.join('；') };
-  } catch (error) {
-    result.installMessage = { type: 'error', text: `Release 安装失败：${error.message}` };
-  } finally {
-    installingRelease.value = false;
-  }
+async function installReleaseApk(apk) {
+  if (!hasSelectedDevices.value || releaseBusy.value || !canInstallReleaseApk(apk)) return;
+  const feedback = await run.start('release-apk', { apk });
+  if (feedback) message[feedback.type](feedback.text);
 }
 
 async function showReleaseApk(apkPath) {

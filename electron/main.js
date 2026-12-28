@@ -1,8 +1,11 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, nativeImage } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, safeStorage } from 'electron';
+import { createProviderProfiles } from './providerProfiles.mjs';
 import { spawn, exec, execFile } from 'child_process';
-import { createHash } from 'crypto';
+import { createClaudeLauncher } from './claudeLaunch.mjs';
 import { readFile, readdir, stat, writeFile, mkdir, unlink, access } from 'fs/promises';
 import { createLogSessions } from './logSessions.mjs';
+import { registerAdbCommandIpc } from './adbCommandIpc.mjs';
+import { scanClassSources, readClassSource } from './classSources.mjs';
 import { join, basename, dirname, isAbsolute, relative } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { homedir, networkInterfaces } from 'os';
@@ -11,8 +14,12 @@ import { promisify } from 'util';
 import { ScreenMirrorManager, ScreenMirrorType } from './screenMirrorStrategy.js';
 import { projectTypeDetector } from './projectTypeDetector.js';
 import { commitGitFiles, readGitChanges, readGitHead, readGitHistory } from './gitService.js';
-import { buildReleaseApks, readReleaseProject } from './releaseProject.mjs';
-import { installApk } from './apkInstaller.mjs';
+import {
+  checkoutGitBranch, checkoutGitRemoteBranch, createGitBranch, gitBranchError,
+  pushGitBranch, readGitBranches, renameGitBranch
+} from './gitBranches.mjs';
+import { readReleaseProject } from './releaseProject.mjs';
+import { registerProjectRunIpc } from './projectRunIpc.mjs';
 import { registerRobotSetupIpc } from './robotSetupIpc.mjs';
 import { registerProjectTerminal } from './projectTerminal.mjs';
 import {
@@ -48,7 +55,13 @@ const __dirname = dirname(__filename);
 
 let mainWindow = null;
 const logSessions = createLogSessions();
-let claudeWindows = {}; // 存储 Claude PowerShell 窗口的进程 ID，按项目路径索引
+registerAdbCommandIpc({
+  ipcMain,
+  confirm: async (sender, options) => {
+    const result = await dialog.showMessageBox(BrowserWindow.fromWebContents(sender), options);
+    return result.response === 1;
+  }
+});
 let scrcpyProcesses = {}; // 存储 scrcpy 进程，按设备 ID 索引（保留用于兼容）
 let screenMirrorManager = null; // 投屏管理器
 
@@ -216,31 +229,6 @@ async function cleanupOldClaudeScripts() {
   } catch (error) {
     console.error('清理缓存失败:', error);
   }
-}
-
-function getClaudeProjectName(projectPath) {
-  return basename(projectPath);
-}
-
-function getClaudeProjectKey(projectPath) {
-  return createHash('sha1')
-    .update(projectPath.replace(/\//g, '\\').toLowerCase())
-    .digest('hex')
-    .slice(0, 12);
-}
-
-function getClaudeLockFile(projectPath) {
-  const projectName = getClaudeProjectName(projectPath);
-  const projectKey = getClaudeProjectKey(projectPath);
-  return join(CACHE_DIRS.locks, `${projectName}-${projectKey}.lock`);
-}
-
-function getLegacyClaudeLockFile(projectPath) {
-  return join(CACHE_DIRS.locks, `${getClaudeProjectName(projectPath)}.lock`);
-}
-
-function escapePowerShellSingleQuoted(value) {
-  return String(value).replace(/'/g, "''");
 }
 
 function createWindow() {
@@ -486,64 +474,13 @@ ipcMain.handle('get-page-structure', async (event, deviceId) => {
   }
 });
 
-// 5. 编译项目（Gradle）
-ipcMain.handle('build-project', async (event, projectPath) => {
-  const gradlewPath = join(projectPath, 'gradlew.bat');
-
-  return new Promise((resolve) => {
-    const process = spawn(gradlewPath, ['assembleDebug'], {
-      cwd: projectPath,
-      shell: true
-    });
-
-    process.stdout.on('data', (data) => {
-      mainWindow.webContents.send('log-output', {
-        type: 'stdout',
-        data: data.toString()
-      });
-    });
-
-    process.stderr.on('data', (data) => {
-      mainWindow.webContents.send('log-output', {
-        type: 'stderr',
-        data: data.toString()
-      });
-    });
-
-    process.on('close', async (code) => {
-      if (code === 0) {
-        mainWindow.webContents.send('log-output', {
-          type: 'success',
-          data: '\n✓ BUILD SUCCESSFUL\n'
-        });
-
-        // 查找生成的 APK
-        try {
-          const apkPath = await findLatestApk(join(projectPath, 'app/build/outputs/apk/debug'));
-          resolve({ success: true, apkPath });
-        } catch (error) {
-          resolve({ success: false, error: '找不到生成的 APK 文件' });
-        }
-      } else {
-        mainWindow.webContents.send('log-output', {
-          type: 'error',
-          data: `\n✗ BUILD FAILED (exit code: ${code})\n`
-        });
-        resolve({ success: false, error: `编译失败 (exit code: ${code})` });
-      }
-    });
-
-    process.on('error', (error) => {
-      mainWindow.webContents.send('log-output', {
-        type: 'error',
-        data: `\n✗ 执行失败: ${error.message}\n`
-      });
-      resolve({ success: false, error: error.message });
-    });
-  });
+// 5–6. 编译、安装与中断当前任务
+registerProjectRunIpc({
+  ipcMain, findLatestApk, readAppInfo: extractAppInfoFromApk, launch: launchInstalledApp
 });
 
-async function launchInstalledApp(deviceId, packageName) {
+async function launchInstalledApp(deviceId, packageName, signal) {
+  signal?.throwIfAborted();
   if (typeof packageName !== 'string' || !/^[a-zA-Z][\w.]*$/.test(packageName)) {
     throw new Error('无法识别 APK 包名');
   }
@@ -557,7 +494,8 @@ async function launchInstalledApp(deviceId, packageName) {
   // 以设备当前启用的桌面入口为准，保留 activity-alias。
   const query = await executeCommandWithTimeout('adb', [
     ...adbShell, 'cmd', 'package', 'query-activities', '--components', ...launcherIntent, '-p', packageName
-  ], 10_000);
+  ], 10_000, signal);
+  signal?.throwIfAborted();
   if (query.error?.killed) throw new Error(`查询 ${packageName} 的桌面入口超时`);
   if (!query.success) throw new Error(query.output.trim() || query.error.message);
   const component = query.output.split(/\r?\n/).map(line => line.trim())
@@ -567,7 +505,8 @@ async function launchInstalledApp(deviceId, packageName) {
   // 桌面点击使用 NEW_TASK | RESET_TASK_IF_NEEDED，已有任务可以直接回到前台。
   const start = await executeCommandWithTimeout('adb', [
     ...adbShell, 'am', 'start', '-W', ...launcherIntent, '-f', '0x10200000', '-n', component.replaceAll('$', '\\$')
-  ], 30_000);
+  ], 30_000, signal);
+  signal?.throwIfAborted();
   if (start.error?.killed || /^Status:\s*timeout\b/im.test(start.output)) {
     throw new Error(`等待 ${packageName} 启动超时`);
   }
@@ -575,15 +514,6 @@ async function launchInstalledApp(deviceId, packageName) {
     throw new Error(start.output.trim() || start.error?.message || '系统未确认应用启动');
   }
 }
-
-// 6. 安装 APK 到设备
-ipcMain.handle('install-apk', (event, options) => installApk(options, {
-  readAppInfo: extractAppInfoFromApk,
-  launch: launchInstalledApp,
-  send(entry) {
-    if (!event.sender.isDestroyed()) event.sender.send('log-output', { ...entry, source: 'apk' });
-  }
-}));
 
 // 7. 应用管理操作
 ipcMain.handle('app-operation', async (event, { operation, packageName, devices }) => {
@@ -672,9 +602,9 @@ function executeCommand(command, args, cwd = null) {
   });
 }
 
-function executeCommandWithTimeout(command, args, timeout) {
+function executeCommandWithTimeout(command, args, timeout, signal) {
   return new Promise((resolve) => {
-    execFile(command, args, { timeout, windowsHide: true }, (error, stdout, stderr) => {
+    execFile(command, args, { signal, timeout, windowsHide: true }, (error, stdout, stderr) => {
       resolve({
         success: !error,
         output: `${stdout || ''}${stderr || ''}`,
@@ -1240,28 +1170,6 @@ async function findLatestApk(dirPath) {
 
 ipcMain.handle('get-release-project', (_event, projectPath, refresh) => readReleaseProject(projectPath, refresh));
 
-// 9. 一次 Gradle 调用获取变体签名报告并打包，再独立验证实际 APK。
-ipcMain.handle('build-release', async (event, projectPath) => {
-  const log = (type, data) => {
-    if (!event.sender.isDestroyed()) event.sender.send('log-output', { type, data });
-  };
-  try {
-    const result = await buildReleaseApks(projectPath, log);
-    for (const apk of result.apks) {
-      const { status, store, reason } = apk.verification;
-      if (status === 'matched') log('success', `✓ APK 签名证书与 ${store} 匹配\n`);
-      else if (status === 'signed') log('success', '✓ APK 签名有效，未能比对签名文件\n');
-      else log('warning', `⚠ ${reason || 'APK 签名证书与 ' + store + ' 不匹配'}\n`);
-      log('stdout', apk.path + '\n');
-    }
-    log('success', '\n✓ Release 打包完成\n');
-    return { success: true, ...result };
-  } catch (error) {
-    log('error', `\n✗ Release 打包失败: ${error.message}\n`);
-    return { success: false, error: error.message };
-  }
-});
-
 // 10. ADB WiFi 连接
 ipcMain.handle('adb-connect-wifi', async (event, ipAddress) => {
   try {
@@ -1438,14 +1346,6 @@ ipcMain.handle('stop-capture-log', (_, id) => logSessions.stop('capture', id));
 
 app.on('before-quit', () => {
   void logSessions.stopAll();
-  // 清理所有 Claude 窗口进程
-  for (const pid of Object.values(claudeWindows)) {
-    try {
-      process.kill(pid);
-    } catch (error) {
-      // 进程可能已经不存在
-    }
-  }
   // 清理所有投屏进程（使用管理器）
   if (screenMirrorManager) {
     screenMirrorManager.cleanupAll();
@@ -1464,695 +1364,23 @@ app.on('before-quit', () => {
 
 // ==================== Claude AI 集成 ====================
 
-// 14. 打开 Claude AI（复用现有窗口）
-function parseClaudeLockContent(lockContent) {
-  const parts = lockContent.trim().replace(/^\uFEFF/, '').split('|');
-  return {
-    pidStr: parts[0] || '',
-    scriptPath: parts[1] || '',
-    hwnd: parts[2] || '0',
-    windowPid: parts[3] || '0'
-  };
-}
-
-function buildClaudeActivateScript(pid, hwnd, windowPid, projectName, uniqueClassName) {
-  const windowTitle = `Claude - ${projectName}`;
-  const escapedWindowTitle = escapePowerShellSingleQuoted(windowTitle);
-  const hwndValue = /^\d+$/.test(String(hwnd || '')) ? String(hwnd) : '0';
-  const windowPidValue = /^\d+$/.test(String(windowPid || '')) ? String(windowPid) : '0';
-
-  return `$targetPid = ${pid}
-$targetHwndValue = [Int64]${hwndValue}
-$targetWindowPid = [Int]${windowPidValue}
-$windowTitle = '${escapedWindowTitle}'
-
-try {
-  $typeDefinition = @"
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-
-public class ${uniqueClassName} {
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
-    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc enumProc, IntPtr lParam);
-    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-}
-"@
-  Add-Type -TypeDefinition $typeDefinition -ErrorAction Stop
-} catch {
-  exit 1
-}
-
-function Activate-Window([IntPtr]$hwnd) {
-  if ($hwnd -eq [IntPtr]::Zero) { return $false }
-  if (-not [${uniqueClassName}]::IsWindow($hwnd)) { return $false }
-  if (-not [${uniqueClassName}]::IsWindowVisible($hwnd)) { return $false }
-
-  $showResult = $false
-  if ([${uniqueClassName}]::IsIconic($hwnd)) {
-    $showResult = [${uniqueClassName}]::ShowWindow($hwnd, 9)
-  } else {
-    $showResult = [${uniqueClassName}]::ShowWindow($hwnd, 5)
-  }
-
-  Start-Sleep -Milliseconds 120
-  $topResult = [${uniqueClassName}]::BringWindowToTop($hwnd)
-  $foregroundResult = [${uniqueClassName}]::SetForegroundWindow($hwnd)
-  return ($showResult -or $topResult -or $foregroundResult)
-}
-
-function Get-RelatedPids([int]$pid) {
-  $set = New-Object 'System.Collections.Generic.HashSet[int]'
-  $null = $set.Add($pid)
-
-  try {
-    $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
-
-    for ($round = 0; $round -lt 8; $round++) {
-      $added = $false
-
-      foreach ($processInfo in $processes) {
-        $candidatePid = [int]$processInfo.ProcessId
-        $candidateParentPid = [int]$processInfo.ParentProcessId
-
-        if ($set.Contains($candidateParentPid) -and -not $set.Contains($candidatePid)) {
-          $null = $set.Add($candidatePid)
-          $added = $true
-        }
-      }
-
-      if (-not $added) { break }
-    }
-  } catch {
-  }
-
-  return ,$set
-}
-
-function Find-RelatedProcessWindow {
-  $relatedPids = Get-RelatedPids $targetPid
-  $script:relatedHwnd = [IntPtr]::Zero
-
-  [${uniqueClassName}]::EnumWindows({
-      param([IntPtr]$hwnd, [IntPtr]$lParam)
-
-      if (-not [${uniqueClassName}]::IsWindowVisible($hwnd)) {
-        return $true
-      }
-
-      [UInt32]$ownerPid = 0
-      [${uniqueClassName}]::GetWindowThreadProcessId($hwnd, [ref]$ownerPid) | Out-Null
-
-      if (-not $relatedPids.Contains([int]$ownerPid)) {
-        return $true
-      }
-
-      if ($script:relatedHwnd -eq [IntPtr]::Zero) {
-        $script:relatedHwnd = $hwnd
-        return $false
-      }
-
-      return $true
-  }, [IntPtr]::Zero) | Out-Null
-
-  return $script:relatedHwnd
-}
-
-if ($targetHwndValue -gt 0) {
-  $targetHwnd = [IntPtr]$targetHwndValue
-  if ([${uniqueClassName}]::IsWindow($targetHwnd) -and [${uniqueClassName}]::IsWindowVisible($targetHwnd)) {
-    [UInt32]$targetOwnerPid = 0
-    [${uniqueClassName}]::GetWindowThreadProcessId($targetHwnd, [ref]$targetOwnerPid) | Out-Null
-    $relatedPidsForHandle = Get-RelatedPids $targetPid
-    $ownerMatchesLock = $targetWindowPid -gt 0 -and [int]$targetOwnerPid -eq $targetWindowPid
-    $ownerMatchesProcessTree = $targetWindowPid -eq 0 -and $relatedPidsForHandle.Contains([int]$targetOwnerPid)
-
-    if (($ownerMatchesLock -or $ownerMatchesProcessTree) -and (Activate-Window $targetHwnd)) {
-      exit 0
-    }
-  }
-}
-
-$relatedHwnd = Find-RelatedProcessWindow
-if (Activate-Window $relatedHwnd) {
-  exit 0
-}
-
-exit 1
-`;
-}
-
-async function activateClaudeWindow(projectName, pid, hwnd, windowPid) {
-  const activateScriptPath = join(CACHE_DIRS.temp, `activate-${projectName}-${Date.now()}.ps1`);
-  const uniqueClassName = `Win32Activator${Date.now()}`;
-  const activateScriptContent = buildClaudeActivateScript(pid, hwnd, windowPid, projectName, uniqueClassName);
-
-  await writeFile(activateScriptPath, activateScriptContent, 'utf-8');
-  console.log('Claude activation script created:', activateScriptPath);
-
-  try {
-    console.log('Running Claude activation script...');
-    await executeCommand('powershell', ['-ExecutionPolicy', 'Bypass', '-File', activateScriptPath]);
-    console.log('Claude activation script completed');
-  } finally {
-    try {
-      await unlink(activateScriptPath);
-    } catch (e) {
-      // Ignore cleanup failures for temporary activation scripts.
-    }
-  }
-}
-
-async function isClaudeProcessForLock(pid, scriptPath) {
-  if (!Number.isInteger(pid) || pid <= 0 || !scriptPath) {
-    return false;
-  }
-
-  const validateScriptPath = join(CACHE_DIRS.temp, `validate-claude-${pid}-${Date.now()}.ps1`);
-  const escapedScriptPath = escapePowerShellSingleQuoted(scriptPath);
-  const validateScriptContent = `$targetPid = ${pid}
-$scriptPath = '${escapedScriptPath}'
-
-$processInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $targetPid" -ErrorAction SilentlyContinue
-if (-not $processInfo) {
-  exit 1
-}
-
-$commandLine = [string]$processInfo.CommandLine
-if ([string]::IsNullOrWhiteSpace($commandLine)) {
-  exit 1
-}
-
-if ($commandLine.IndexOf($scriptPath, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-  exit 0
-}
-
-exit 1
-`;
-
-  await writeFile(validateScriptPath, validateScriptContent, 'utf-8');
-
-  try {
-    await executeCommand('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', validateScriptPath]);
-    return true;
-  } catch (error) {
-    console.log('Claude lock process validation failed:', error.message);
-    return false;
-  } finally {
-    try {
-      await unlink(validateScriptPath);
-    } catch (e) {
-      // Ignore cleanup failures for temporary validation scripts.
-    }
-  }
-}
-
-async function getExistingClaudeLockFile(lockFile, legacyLockFile, projectPath) {
-  if (existsSync(lockFile)) {
-    return lockFile;
-  }
-
-  if (!existsSync(legacyLockFile)) {
-    return null;
-  }
-
-  try {
-    const lockContent = await readFile(legacyLockFile, 'utf-8');
-    const { scriptPath } = parseClaudeLockContent(lockContent);
-
-    if (!scriptPath || !existsSync(scriptPath)) {
-      return null;
-    }
-
-    const scriptContent = await readFile(scriptPath, 'utf-8');
-    return scriptContent.includes(`Set-Location "${projectPath}"`) ? legacyLockFile : null;
-  } catch (error) {
-    console.log('Legacy Claude lock validation failed:', error.message);
-    return null;
-  }
-}
-
+const launchClaude = createClaudeLauncher(CACHE_DIRS);
 ipcMain.handle('open-claude', async (event, projectPath) => {
   try {
-    // 从渲染进程获取 Claude 配置
-    const claudeConfig = await mainWindow.webContents.executeJavaScript(`
-      (() => {
-        const stored = localStorage.getItem('wam_claude_config');
-        if (!stored) return null;
-
-        const config = JSON.parse(stored);
-
-        // 获取当前选中的密钥
-        if (config.apiKeys && config.apiKeys.length > 0) {
-          const selectedIndex = config.selectedKeyIndex || 0;
-          config.authToken = config.apiKeys[selectedIndex]?.token || config.authToken;
-        }
-
-        return config;
-      })()
-    `);
-
-    if (!claudeConfig || !claudeConfig.authToken) {
-      return {
-        success: false,
-        error: '请先在设置中配置 Claude API 密钥'
-      };
-    }
-
-    // 检查是否已经有该项目的 Claude 窗口在运行
-    const projectName = getClaudeProjectName(projectPath);
-    const lockFile = getClaudeLockFile(projectPath);
-    const legacyLockFile = getLegacyClaudeLockFile(projectPath);
-    const existingLockFile = await getExistingClaudeLockFile(lockFile, legacyLockFile, projectPath);
-
-    console.log('检查窗口复用，项目名称:', projectName);
-    console.log('锁文件路径:', lockFile);
-
-    if (existingLockFile) {
-      console.log('找到锁文件，尝试激活窗口');
-      try {
-        // 从锁文件读取信息 (格式: PID|ScriptPath|WindowHandle 或 PENDING|ScriptPath)
-        const lockContent = await readFile(existingLockFile, 'utf-8');
-        let { pidStr, scriptPath, hwnd, windowPid } = parseClaudeLockContent(lockContent);
-        let pid = null;
-
-        // 如果是 PENDING 状态，说明窗口正在启动中，等待一下
-        if (pidStr === 'PENDING') {
-          console.log('窗口正在启动中，等待2秒后重试...');
-          await new Promise(resolve => setTimeout(resolve, 2000));
-
-          // 重新读取锁文件，看是否已更新为实际PID
-          const updatedContent = await readFile(existingLockFile, 'utf-8');
-          const updatedInfo = parseClaudeLockContent(updatedContent);
-          const updatedPid = updatedInfo.pidStr;
-
-          if (updatedPid === 'PENDING') {
-            const lockStats = await stat(existingLockFile);
-            if (Date.now() - lockStats.mtimeMs > 15000) {
-              throw new Error('Claude 窗口启动锁已过期');
-            }
-
-            console.log('窗口仍在启动中，激活现有窗口');
-            // 直接返回成功，不创建新窗口
-            mainWindow.webContents.send('log-output', {
-              type: 'success',
-              data: `✓ Claude 窗口正在启动中，请稍候...\n`
-            });
-            return { success: true, reused: true };
-          }
-
-          // 已更新为实际PID，更新变量以便后续使用
-          pidStr = updatedPid;
-          scriptPath = updatedInfo.scriptPath;
-          hwnd = updatedInfo.hwnd;
-          windowPid = updatedInfo.windowPid;
-          console.log('获取到实际PID:', updatedPid);
-        }
-
-        // 解析 PID
-        pid = parseInt(pidStr);
-
-        if (isNaN(pid)) {
-          throw new Error('无效的PID');
-        }
-
-        console.log('锁文件中的PID:', pid);
-        console.log('脚本路径:', scriptPath);
-
-        const isValidClaudeProcess = await isClaudeProcessForLock(pid, scriptPath);
-        if (!isValidClaudeProcess) {
-          throw new Error('Claude 进程已退出或 PID 已被其他进程复用');
-        }
-
-          try {
-            // 优先按锁文件中的窗口句柄激活，标题变化后仍能精准对应。
-            await activateClaudeWindow(projectName, pid, hwnd, windowPid);
-            console.log('激活窗口成功');
-
-            mainWindow.webContents.send('log-output', {
-              type: 'success',
-              data: `✓ 已激活现有的 Claude 窗口\n`
-            });
-
-            return { success: true, reused: true };
-          } catch (activateError) {
-            console.log('激活窗口失败（执行脚本失败）:', activateError.message);
-            console.log('激活错误详情:', activateError);
-
-            // 检查进程是否还存在
-            try {
-              process.kill(pid, 0); // 发送信号0只检查进程是否存在，不杀死它
-              console.log('进程仍然存在，使用备用方法激活窗口');
-
-              // 使用备用方法：继续按进程关系查找并激活
-              const psScript = join(CACHE_DIRS.temp, `restore-${projectName}-${Date.now()}.ps1`);
-              const psContent = `
-$targetPid = ${pid}
-
-$code = @'
-[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-[DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
-[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
-[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-[DllImport("user32.dll", CharSet = CharSet.Auto)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int count);
-[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-[DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc enumProc, IntPtr lParam);
-public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-'@
-
-Add-Type -MemberDefinition $code -Name WinAPI2 -Namespace Win32 -ErrorAction SilentlyContinue
-
-function Get-RelatedPids([int]$pid) {
-    $set = New-Object 'System.Collections.Generic.HashSet[int]'
-    $null = $set.Add($pid)
-
-    try {
-        $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
-
-        for ($round = 0; $round -lt 8; $round++) {
-            $added = $false
-            foreach ($processInfo in $processes) {
-                $candidatePid = [int]$processInfo.ProcessId
-                $candidateParentPid = [int]$processInfo.ParentProcessId
-                if ($set.Contains($candidateParentPid) -and -not $set.Contains($candidatePid)) {
-                    $null = $set.Add($candidatePid)
-                    $added = $true
-                }
-            }
-            if (-not $added) { break }
-        }
-    } catch {
-    }
-
-    return ,$set
-}
-
-function Activate-Window([IntPtr]$hwnd) {
-    if ($hwnd -eq [IntPtr]::Zero) { return $false }
-    if (-not [Win32.WinAPI2]::IsWindowVisible($hwnd)) { return $false }
-
-    $showResult = $false
-    if ([Win32.WinAPI2]::IsIconic($hwnd)) {
-        $showResult = [Win32.WinAPI2]::ShowWindow($hwnd, 9)
-    } else {
-        $showResult = [Win32.WinAPI2]::ShowWindow($hwnd, 5)
-    }
-    Start-Sleep -Milliseconds 100
-    $topResult = [Win32.WinAPI2]::BringWindowToTop($hwnd)
-    $foregroundResult = [Win32.WinAPI2]::SetForegroundWindow($hwnd)
-    return ($showResult -or $topResult -or $foregroundResult)
-}
-
-$relatedPids = Get-RelatedPids $targetPid
-$targetHwnd = [IntPtr]::Zero
-
-[Win32.WinAPI2]::EnumWindows({
-    param([IntPtr]$hwnd, [IntPtr]$lParam)
-
-    if (-not [Win32.WinAPI2]::IsWindowVisible($hwnd)) {
-        return $true
-    }
-
-    [UInt32]$ownerPid = 0
-    [Win32.WinAPI2]::GetWindowThreadProcessId($hwnd, [ref]$ownerPid) | Out-Null
-
-    if ($relatedPids.Contains([int]$ownerPid)) {
-        $script:targetHwnd = $hwnd
-        return $false
-    }
-
-    return $true
-}, [IntPtr]::Zero) | Out-Null
-
-if (Activate-Window $targetHwnd) {
-    exit 0
-}
-
-exit 1
-`;
-
-              try {
-                await writeFile(psScript, psContent, 'utf-8');
-                await executeCommand('powershell', ['-ExecutionPolicy', 'Bypass', '-File', psScript]);
-                console.log('PowerShell 激活成功');
-
-                // 清理脚本
-                try {
-                  await unlink(psScript);
-                } catch (e) {}
-              } catch (psError) {
-                console.log('PowerShell 激活失败:', psError.message);
-                try {
-                  await unlink(psScript);
-                } catch (e) {}
-                throw psError;
-              }
-
-              // 无论激活是否成功，都返回成功并提示用户
-              mainWindow.webContents.send('log-output', {
-                type: 'success',
-                data: `✓ Claude 窗口已激活\n`
-              });
-              return { success: true, reused: true };
-            } catch (e) {
-              console.log('进程已不存在，将删除锁文件并创建新窗口');
-              throw activateError;
-            }
-          }
-      } catch (error) {
-        console.log('激活窗口失败（外层catch）:', error.message);
-        console.log('错误详情:', error);
-        // 窗口已关闭，清除锁文件
-        try {
-          await unlink(existingLockFile);
-          console.log('已清除过期锁文件，将继续创建新窗口');
-        } catch (e) {
-          console.log('清除锁文件失败:', e.message);
-        }
-      }
-    } else {
-      console.log('没有找到锁文件，创建新窗口');
-    }
-
-    // 创建 Claude PowerShell 脚本到缓存目录
-    const timestamp = Date.now();
-    const scriptFileName = `claude-${projectName}-${timestamp}.ps1`;
-    const scriptPath = join(CACHE_DIRS.claudeScripts, scriptFileName);
-    const scriptContent = generateClaudeScript(claudeConfig, projectPath, lockFile);
-
-    await writeFile(scriptPath, scriptContent, 'utf-8');
-
-    // 调试：打印脚本内容和路径
-    console.log('生成的脚本路径:', scriptPath);
-
-    mainWindow.webContents.send('log-output', {
-      type: 'stdout',
-      data: `\n正在启动 Claude AI...\n项目路径: ${projectPath}\n`
-    });
-
-    // 先预创建锁文件，避免新窗口脚本写入真实 PID 后被 PENDING 覆盖。
-    await writeFile(lockFile, `PENDING|${scriptPath}`, 'utf-8');
-    console.log('预创建锁文件:', lockFile);
-
-    // 优先使用 Windows Terminal，每次打开独立的新窗口
-    let psProcess;
-
-    try {
-      // 尝试使用 Windows Terminal 打开独立新窗口
-      psProcess = spawn('wt.exe', [
-        '-w', '-1',  // -1 表示创建新窗口（而不是新标签页）
-        'powershell.exe',
-        '-ExecutionPolicy', 'Bypass',
-        '-File', scriptPath
-      ], {
-        detached: true,
-        stdio: 'ignore'
-      });
-
-    } catch (error) {
-      // 如果 Windows Terminal 不可用，降级到传统 PowerShell
-      console.log('Windows Terminal 不可用，使用传统 PowerShell');
-      psProcess = spawn('cmd.exe', [
-        '/c',
-        'start',
-        'Claude',  // cmd start 的第一个参数是窗口标题
-        'powershell.exe',
-        '-ExecutionPolicy', 'Bypass',
-        '-File', scriptPath
-      ], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true
+    await importLegacyClaude(event.sender);
+    const result = await launchClaude(projectPath, await providers.activeClaude());
+    if (result.success) {
+      event.sender.send('log-output', {
+        type: 'success',
+        data: result.reused ? '✓ 已复用当前供应商的 Claude 窗口\n' : '✓ Claude AI 已启动\n'
       });
     }
-
-    // 分离进程，让它独立运行
-    psProcess.unref();
-
-    mainWindow.webContents.send('log-output', {
-      type: 'success',
-      data: `✓ Claude AI 已启动\n`
-    });
-
-    return { success: true };
-  } catch (error) {
-    mainWindow.webContents.send('log-output', {
-      type: 'error',
-      data: `✗ 启动 Claude 失败: ${error.message}\n`
-    });
-    return { success: false, error: error.message };
+    return result;
+  } catch {
+    // 不向日志或渲染进程回传包含进程环境的底层异常。
+    return { success: false, error: '无法启动 Claude，请检查供应商设置与本机运行环境' };
   }
 });
-
-// 生成 Claude PowerShell 脚本
-function generateClaudeScript(config, projectPath, lockFilePath) {
-  const projectName = getClaudeProjectName(projectPath);
-  const startupWindowTitle = `WAM-Claude-${getClaudeProjectKey(projectPath)}-${Date.now()}`;
-
-  const modelsScript = config.models.map((model, index) => {
-    const num = index + 1;
-    const colorMap = {
-      green: 'Green',
-      gold: 'Yellow',
-      purple: 'Magenta',
-      red: 'Red',
-      blue: 'Cyan'
-    };
-    const color = colorMap[model.color] || 'White';
-    return `Write-Host " [${num}] ${model.name.padEnd(40)} - ${model.description}" -ForegroundColor ${color}`;
-  }).join('\n');
-
-  const modelChoices = config.models.map((_, i) => `'${i + 1}'`).join(', ');
-
-  const modelSelection = config.models.map((model, index) => {
-    const num = index + 1;
-    if (index === 0) {
-      return `if ($choice -eq '${num}') {
-    $model = "${model.id}"
-    $effort = "${model.effort}"
-    Write-Host "\n🚀 Starting [${model.name}]..." -ForegroundColor Green
-}`;
-    } else {
-      return `elseif ($choice -eq '${num}') {
-    $model = "${model.id}"
-    $effort = "${model.effort}"
-    Write-Host "\n🚀 Starting [${model.name}]..." -ForegroundColor ${model.color === 'gold' ? 'Yellow' : model.color === 'purple' ? 'Magenta' : model.color === 'red' ? 'Red' : 'Cyan'}
-}`;
-    }
-  }).join(' ');
-
-  return `# WAM - Claude AI Startup Script
-# Generated at ${new Date().toLocaleString()}
-# Project: ${projectName}
-
-# Write PID, script path, window handle, and window owner PID for reuse detection
-$lockFile = "${lockFilePath.replace(/\\/g, '/')}"
-$scriptPath = $MyInvocation.MyCommand.Path
-$wamWindowTitle = "${startupWindowTitle}"
-$host.UI.RawUI.WindowTitle = $wamWindowTitle
-$windowHandle = 0
-$windowPid = 0
-
-try {
-  $typeDefinition = @"
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-
-public class WamClaudeWindow {
-    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-    [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
-    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc enumProc, IntPtr lParam);
-    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-}
-"@
-  Add-Type -TypeDefinition $typeDefinition -ErrorAction SilentlyContinue
-
-  for ($attempt = 0; $attempt -lt 20 -and $windowHandle -eq 0; $attempt++) {
-    Start-Sleep -Milliseconds 100
-
-    [WamClaudeWindow]::EnumWindows({
-        param([IntPtr]$hwnd, [IntPtr]$lParam)
-
-        if (-not [WamClaudeWindow]::IsWindowVisible($hwnd)) {
-          return $true
-        }
-
-        $sb = New-Object System.Text.StringBuilder 512
-        [WamClaudeWindow]::GetWindowText($hwnd, $sb, 512) | Out-Null
-
-        if ($sb.ToString() -eq $script:wamWindowTitle) {
-          [UInt32]$ownerPid = 0
-          [WamClaudeWindow]::GetWindowThreadProcessId($hwnd, [ref]$ownerPid) | Out-Null
-          $script:windowHandle = $hwnd.ToInt64()
-          $script:windowPid = [int]$ownerPid
-          return $false
-        }
-
-        return $true
-    }, [IntPtr]::Zero) | Out-Null
-  }
-} catch {
-  $windowHandle = 0
-  $windowPid = 0
-}
-
-"$PID|$scriptPath|$windowHandle|$windowPid" | Out-File -FilePath $lockFile -Encoding UTF8
-
-# Register cleanup on exit
-$cleanupScript = {
-  $lockFile = "${lockFilePath.replace(/\\/g, '/')}"
-  if (Test-Path $lockFile) {
-    Remove-Item $lockFile -Force
-  }
-}
-Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action $cleanupScript | Out-Null
-
-# Set window title - must be done before claude command
-$host.UI.RawUI.WindowTitle = "Claude - ${projectName}"
-
-# Set environment variables
-$env:ANTHROPIC_BASE_URL = "${config.baseUrl}"
-$env:ANTHROPIC_AUTH_TOKEN = "${config.authToken}"
-
-# Change to project directory
-Set-Location "${projectPath}"
-
-# Display model selection menu
-Clear-Host
-Write-Host "==============================================" -ForegroundColor Cyan
-Write-Host "         Please Select Claude Mode            " -ForegroundColor Cyan
-Write-Host "==============================================" -ForegroundColor Cyan
-${modelsScript}
-Write-Host "==============================================" -ForegroundColor Cyan
-
-# Loop for user input
-do {
-    Write-Host "Enter your choice [1-${config.models.length}]: " -NoNewline -ForegroundColor Yellow
-    $choice = [Console]::ReadLine().Trim()
-} while ($choice -notin @(${modelChoices}))
-
-# Set model based on choice
-${modelSelection}
-
-# Execute Claude command
-claude --model $model --effort $effort --permission-mode acceptEdits
-
-# Cleanup lock file on exit
-if (Test-Path $lockFile) {
-  Remove-Item $lockFile -Force
-}
-`;
-}
 
 // ==================== CodeX 启动功能 ====================
 ipcMain.handle('open-codex', async () => {
@@ -3235,76 +2463,19 @@ ipcMain.handle('disconnect-wifi-adb', async (event, wifiAddress) => {
 });
 
 // 24. 获取项目类树结构
-ipcMain.handle('get-project-class-tree', async (event, projectPath) => {
+ipcMain.handle('get-project-class-tree', async (_event, projectPath) => {
   try {
-    const classes = [];
-
-    // 递归扫描项目目录，查找 Java 和 Kotlin 文件
-    async function scanDirectory(dir, basePackage = '') {
-      try {
-        const entries = await readdir(dir, { withFileTypes: true });
-
-        for (const entry of entries) {
-          const fullPath = join(dir, entry.name);
-
-          if (entry.isDirectory()) {
-            // 跳过常见的非源码目录
-            if (['build', 'libs', 'assets', 'res', '.gradle', '.idea', 'node_modules'].includes(entry.name)) {
-              continue;
-            }
-
-            // 递归扫描子目录
-            const newPackage = basePackage ? `${basePackage}.${entry.name}` : entry.name;
-            await scanDirectory(fullPath, newPackage);
-          } else if (entry.isFile()) {
-            // 只处理 .java 和 .kt 文件
-            if (entry.name.endsWith('.java') || entry.name.endsWith('.kt')) {
-              const className = entry.name.replace(/\.(java|kt)$/, '');
-              const fullClassName = basePackage ? `${basePackage}.${className}` : className;
-
-              classes.push({
-                className: fullClassName,
-                filePath: fullPath
-              });
-            }
-          }
-        }
-      } catch (error) {
-        // 忽略访问权限错误
-        console.warn('扫描目录失败:', dir, error.message);
-      }
-    }
-
-    // 从项目根目录开始扫描
-    // 通常 Android 项目的源码在 app/src/main/java 或 app/src/main/kotlin
-    const commonSourcePaths = [
-      join(projectPath, 'app', 'src', 'main', 'java'),
-      join(projectPath, 'app', 'src', 'main', 'kotlin'),
-      join(projectPath, 'src', 'main', 'java'),
-      join(projectPath, 'src', 'main', 'kotlin'),
-      join(projectPath, 'src')
-    ];
-
-    for (const sourcePath of commonSourcePaths) {
-      if (existsSync(sourcePath)) {
-        await scanDirectory(sourcePath);
-      }
-    }
-
-    // 按类名排序
-    classes.sort((a, b) => a.className.localeCompare(b.className));
-
-    return {
-      success: true,
-      classes: classes
-    };
+    return { success: true, classes: await scanClassSources(projectPath) };
   } catch (error) {
-    console.error('获取类树结构失败:', error);
-    return {
-      success: false,
-      error: error.message,
-      classes: []
-    };
+    return { success: false, error: error.message, classes: [] };
+  }
+});
+
+ipcMain.handle('read-class-source', async (_event, projectPath, filePath) => {
+  try {
+    return { success: true, source: await readClassSource(projectPath, filePath) };
+  } catch (error) {
+    return { success: false, error: error.message };
   }
 });
 
@@ -3362,117 +2533,23 @@ ipcMain.handle('get-git-history', async (_event, projectPath, options) => {
   }
 });
 
-// 获取 Git 分支信息
-ipcMain.handle('get-git-branches', async (event, projectPath) => {
-  try {
-    const gitDir = join(projectPath, '.git');
-    if (!existsSync(gitDir)) {
-      return { success: false, error: '当前项目不是 Git 仓库' };
-    }
-
-    // 获取本地分支
-    const { stdout: localBranchesOutput } = await execAsync('git branch', {
-      cwd: projectPath,
-      encoding: 'utf8'
-    });
-    const localBranches = localBranchesOutput
-      .split('\n')
-      .map(line => line.trim().replace(/^\*\s+/, ''))
-      .filter(line => line);
-
-    // 获取当前分支
-    const { stdout: currentBranchOutput } = await execAsync('git branch --show-current', {
-      cwd: projectPath,
-      encoding: 'utf8'
-    });
-    const currentBranch = currentBranchOutput.trim();
-
-    // 获取远程分支
-    let remoteBranches = [];
+// 新建、切换、重命名和推送均使用独立参数调用 Git。
+function registerGitBranchAction(channel, operation) {
+  ipcMain.handle(channel, async (_event, projectPath, ...args) => {
     try {
-      const { stdout: remoteBranchesOutput } = await execAsync('git branch -r', {
-        cwd: projectPath,
-        encoding: 'utf8'
-      });
-      remoteBranches = remoteBranchesOutput
-        .split('\n')
-        .map(line => line.trim())
-        .filter(line => line && !line.includes('->'))
-        .map(line => line.replace('origin/', ''));
-    } catch (err) {
-      console.warn('获取远程分支失败:', err);
+      if (!existsSync(join(projectPath, '.git'))) throw new Error('当前项目不是 Git 仓库');
+      return { success: true, ...await operation(projectPath, ...args) };
+    } catch (error) {
+      return { success: false, error: gitBranchError(error) };
     }
-
-    // 获取远程地址
-    let remoteUrl = '';
-    try {
-      const { stdout: remoteUrlOutput } = await execAsync('git config --get remote.origin.url', {
-        cwd: projectPath,
-        encoding: 'utf8'
-      });
-      remoteUrl = remoteUrlOutput.trim();
-    } catch (err) {
-      console.warn('获取远程地址失败:', err);
-    }
-
-    return {
-      success: true,
-      localBranches,
-      remoteBranches,
-      currentBranch,
-      remoteUrl
-    };
-  } catch (error) {
-    console.error('获取分支信息失败:', error);
-    return { success: false, error: error.message };
-  }
-});
-
-// 切换到本地分支
-ipcMain.handle('git-checkout-branch', async (event, projectPath, branchName) => {
-  try {
-    const { stdout, stderr } = await execAsync(`git checkout ${branchName}`, {
-      cwd: projectPath,
-      encoding: 'utf8'
-    });
-
-    return {
-      success: true,
-      output: stdout || stderr
-    };
-  } catch (error) {
-    console.error('切换分支失败:', error);
-    return { success: false, error: error.message };
-  }
-});
-
-// 检出远程分支
-ipcMain.handle('git-checkout-remote-branch', async (event, projectPath, branchName) => {
-  try {
-    // 移除 origin/ 前缀
-    const localBranchName = branchName.replace('origin/', '');
-
-    // 先 fetch 远程分支
-    await execAsync('git fetch origin', {
-      cwd: projectPath,
-      encoding: 'utf8'
-    });
-
-    // 检出并创建本地分支跟踪远程分支
-    const { stdout, stderr } = await execAsync(`git checkout -b ${localBranchName} origin/${localBranchName}`, {
-      cwd: projectPath,
-      encoding: 'utf8'
-    });
-
-    return {
-      success: true,
-      output: stdout || stderr
-    };
-  } catch (error) {
-    console.error('检出远程分支失败:', error);
-    return { success: false, error: error.message };
-  }
-});
+  });
+}
+registerGitBranchAction('get-git-branches', readGitBranches);
+registerGitBranchAction('git-create-branch', createGitBranch);
+registerGitBranchAction('git-rename-branch', renameGitBranch);
+registerGitBranchAction('git-checkout-branch', checkoutGitBranch);
+registerGitBranchAction('git-checkout-remote-branch', checkoutGitRemoteBranch);
+registerGitBranchAction('git-push', pushGitBranch);
 
 // Git Commit
 ipcMain.handle('git-commit', async (event, projectPath, files, message) => {
@@ -3507,41 +2584,6 @@ ipcMain.handle('git-pull', async (event, projectPath) => {
   }
 });
 
-// Git Push
-ipcMain.handle('git-push', async (event, projectPath, localBranch, remoteBranch) => {
-  try {
-    // 检查远程分支是否存在
-    let remoteBranchExists = false;
-    try {
-      const { stdout } = await execAsync('git branch -r', {
-        cwd: projectPath,
-        encoding: 'utf8'
-      });
-      remoteBranchExists = stdout.includes(`origin/${remoteBranch}`);
-    } catch (err) {
-      console.warn('检查远程分支失败:', err);
-    }
-
-    // 如果远程分支不存在，使用 --set-upstream 创建
-    const pushCommand = remoteBranchExists
-      ? `git push origin ${localBranch}:${remoteBranch}`
-      : `git push --set-upstream origin ${localBranch}:${remoteBranch}`;
-
-    const { stdout, stderr } = await execAsync(pushCommand, {
-      cwd: projectPath,
-      encoding: 'utf8'
-    });
-
-    return {
-      success: true,
-      output: stdout || stderr,
-      createdRemoteBranch: !remoteBranchExists
-    };
-  } catch (error) {
-    console.error('推送失败:', error);
-    return { success: false, error: error.message };
-  }
-});
 
 // ==================== 代码比对工具 ====================
 // 获取 WinMerge 路径
@@ -3744,97 +2786,34 @@ ipcMain.handle('open-file', async (event, { projectPath, filePath }) => {
   }
 });
 
-// ==================== ChatGPT 配置管理 ====================
-// 获取 Codex 配置文件路径
-function getCodexConfigPath() {
-  const homeDir = homedir();
-  return join(homeDir, '.codex', 'auth.json');
-}
-
-// 获取本地配置文件路径（存储所有密钥）
-function getLocalChatGPTConfigPath() {
-  const userDataPath = app.getPath('userData');
-  return join(userDataPath, 'chatgpt-config.json');
-}
-
-// 加载 ChatGPT 配置
-ipcMain.handle('load-chatgpt-config', async () => {
-  try {
-    const localConfigPath = getLocalChatGPTConfigPath();
-
-    // 尝试加载本地配置
-    if (existsSync(localConfigPath)) {
-      const data = await readFile(localConfigPath, 'utf-8');
-      return JSON.parse(data);
-    }
-
-    // 如果本地配置不存在，尝试从 .codex/auth.json 读取
-    const codexConfigPath = getCodexConfigPath();
-    if (existsSync(codexConfigPath)) {
-      const data = await readFile(codexConfigPath, 'utf-8');
-      const codexConfig = JSON.parse(data);
-
-      if (codexConfig.OPENAI_API_KEY) {
-        return {
-          apiKeys: [{ token: codexConfig.OPENAI_API_KEY, alias: '默认密钥' }],
-          selectedKeyIndex: 0
-        };
-      }
-    }
-
-    // 返回空配置
-    return {
-      apiKeys: [{ token: '', alias: '默认密钥' }],
-      selectedKeyIndex: 0
-    };
-  } catch (error) {
-    console.error('加载 ChatGPT 配置失败:', error);
-    return {
-      apiKeys: [{ token: '', alias: '默认密钥' }],
-      selectedKeyIndex: 0
-    };
-  }
+// Claude 与 Codex 共用加密存储，只有显式启用 Codex 时才写入客户端配置。
+const providers = createProviderProfiles({
+  directory: app.getPath('userData'),
+  codexDirectory: process.env.CODEX_HOME || join(homedir(), '.codex'),
+  safeStorage
 });
 
-// 保存 ChatGPT 配置
-ipcMain.handle('save-chatgpt-config', async (event, config) => {
+let migrated = false;
+async function importLegacyClaude(sender) {
+  if (sender !== mainWindow?.webContents) throw new Error('配置只允许在主窗口中访问');
+  if (migrated) return;
+  const legacy = await sender.executeJavaScript(`({
+    claude: localStorage.getItem('wam_claude_config'),
+    security: localStorage.getItem('security-settings') || localStorage.getItem('wam_claude_security')
+  })`);
+  await providers.migrate(legacy);
+  if (legacy.claude || legacy.security) {
+    await sender.executeJavaScript(`['wam_claude_config', 'security-settings', 'wam_claude_security']
+      .forEach(key => localStorage.removeItem(key))`);
+  }
+  migrated = true;
+}
+
+ipcMain.handle('provider-config', async ({ sender }, client, action, input) => {
   try {
-    const { apiKey, allKeys } = config;
-
-    // 保存到 .codex/auth.json
-    const codexConfigPath = getCodexConfigPath();
-    const codexDir = dirname(codexConfigPath);
-
-    // 确保目录存在
-    if (!existsSync(codexDir)) {
-      await mkdir(codexDir, { recursive: true });
-    }
-
-    // 读取现有配置（如果存在）
-    let codexConfig = {};
-    if (existsSync(codexConfigPath)) {
-      try {
-        const data = await readFile(codexConfigPath, 'utf-8');
-        codexConfig = JSON.parse(data);
-      } catch (e) {
-        console.warn('读取现有 codex 配置失败，将创建新文件');
-      }
-    }
-
-    // 更新 OPENAI_API_KEY
-    codexConfig.OPENAI_API_KEY = apiKey;
-
-    // 写入 .codex/auth.json
-    await writeFile(codexConfigPath, JSON.stringify(codexConfig, null, 2), 'utf-8');
-
-    // 保存完整配置到本地
-    const localConfigPath = getLocalChatGPTConfigPath();
-    await writeFile(localConfigPath, JSON.stringify(allKeys, null, 2), 'utf-8');
-
-    console.log('ChatGPT 配置已保存:', codexConfigPath);
-    return { success: true };
+    await importLegacyClaude(sender);
+    return { success: true, ...await providers.command(client, action, input) };
   } catch (error) {
-    console.error('保存 ChatGPT 配置失败:', error);
-    throw error;
+    return { success: false, error: error.message };
   }
 });

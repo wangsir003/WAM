@@ -96,3 +96,44 @@ test('ignores late progress and keeps successful installation if cleanup fails',
   assert.ok(events.some(e => e.type === 'warning' && e.data.includes('清理')));
   assert.deepEqual(results, [{ deviceId: 'usb', success: true }]);
 });
+
+for (const phase of ['push', 'pm', 'launch']) {
+  test('stopping during ' + phase + ' cleans up and skips all remaining work', async t => {
+    const apkPath = await fixture(t);
+    const controller = new AbortController();
+    const events = [];
+    const actions = [];
+    const install = installApk({
+      apkPath, devices: ['one', 'two'], autoLaunch: true, packageName: 'demo.app'
+    }, {
+      signal: controller.signal,
+      send: event => events.push(event),
+      async adb([, device, command, action], timeout, signal) {
+        assert.equal(device, 'one');
+        const name = command === 'push' ? command : action;
+        actions.push(name);
+        if (name === 'rm') {
+          assert.equal(signal, undefined);
+          return;
+        }
+        assert.equal(signal, controller.signal);
+        if (phase === name) controller.abort();
+        return 'Success';
+      },
+      async launch(device, pkg, signal) {
+        assert.equal(signal, controller.signal);
+        actions.push('launch');
+        controller.abort();
+      }
+    });
+    await assert.rejects(install, { name: 'AbortError' });
+    const expected = { push: ['push', 'rm'], pm: ['push', 'pm', 'rm'], launch: ['push', 'pm', 'rm', 'launch'] };
+    assert.deepEqual(actions, expected[phase]);
+    assert.ok(!events.some(e => e.type === 'error' || e.data.includes('已从桌面入口启动')));
+    if (phase === 'push') {
+      assert.ok(!events.some(e => e.percent === 100));
+      assert.match(events.at(-1).data, /传输已停止/);
+      assert.equal(events.at(-1).progressId, events.find(e => e.percent === 0).progressId);
+    }
+  });
+}

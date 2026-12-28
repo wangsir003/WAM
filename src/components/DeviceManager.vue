@@ -6,6 +6,8 @@
         <span class="ws-status" :class="{ success: onlineCount }"><i class="ws-dot" />{{ onlineCount }} 台在线</span>
       </h2>
       <div class="ws-actions">
+        <a-button size="small" class="adb-trigger" :icon="h(CodeOutlined)" title="搜索并执行 ADB 指令"
+          @click="adbLibraryOpen = true">ADB 指令库</a-button>
         <a-radio-group class="mirror-choice" v-model:value="screenMirrorType" size="small" @change="handleMirrorTypeChange" title="选择投屏工具">
           <a-radio-button value="scrcpy">Scrcpy</a-radio-button>
           <a-radio-button value="qtscrcpy">QtScrcpy</a-radio-button>
@@ -257,6 +259,7 @@
         </div>
       </template>
     </div>
+    <AdbCommandLibrary v-if="adbLibraryOpen" v-model:open="adbLibraryOpen" />
     <RobotMultiConnect v-model:open="multiConnectOpen" v-model:port="port"
       :routes="routesByNumber" :refresh-devices="refreshDevices" />
 
@@ -347,11 +350,11 @@
 </template>
 
 <script setup>
-import { ref, h, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
+import { ref, h, reactive, computed, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import {
   ReloadOutlined,
-  MobileOutlined, CameraOutlined, UsbOutlined, DownOutlined,
+  MobileOutlined, CameraOutlined, UsbOutlined, DownOutlined, CodeOutlined,
   DesktopOutlined,
   WifiOutlined,
   ThunderboltFilled,
@@ -373,6 +376,8 @@ import { connectWifiWithTimeout, validWifiPort } from '@/utils/robotConnections'
 import routingTable from '@/assets/routing-table.json';
 
 const projectStore = useProjectStore();
+const AdbCommandLibrary = defineAsyncComponent(() => import('./AdbCommandLibrary.vue'));
+const adbLibraryOpen = ref(false);
 const statusLabels = { online: '在线', offline: '离线', unauthorized: '未授权' };
 const onlineCount = computed(() => projectStore.devices.filter(device => !device.status || device.status === 'online').length);
 const refreshing = ref(false);
@@ -1142,6 +1147,8 @@ async function handleScrcpy(deviceId) {
   .wifi-connect-compact .ant-btn:not(.ant-btn-icon-only) { padding-inline: 8px; }
 }
 @container workspace (max-width: 555px) {
+  .device-manager-card .ws-header > .ws-actions { flex: 1 0 100%; }
+  .mirror-choice { margin-left: auto; }
   .device-tools .ant-btn:first-child { width: 30px; padding: 0; }
   .wifi-connect-compact > .ant-btn :deep(.anticon:not(.anticon-loading)) { display: none; }
   .wifi-connect-compact > .ant-btn :deep(.anticon + span) { margin-inline-start: 0; }

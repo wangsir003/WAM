@@ -1,0 +1,118 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { acceptsLog, createLogBuffer, highlightRanges, selectLogRows, logSourceLocation } from './runLogs.js';
+
+test('Android stack frames and compiler messages link to the filename and exact line only', () => {
+  for (const [text, name, line] of [
+    ['at com.app.Home.run(Home.java:62)', 'Home.java', 62],
+    ['e: file:///D:/workspace/app/src/Robot.kt:104:8 Missing reference', 'Robot.kt', 104],
+    ['path/to/机器人.kt: (23, 5): error', '机器人.kt', 23]
+  ]) {
+    const match = logSourceLocation(text);
+    assert.equal(match.name, name);
+    assert.equal(match.line, line);
+    assert.ok(text.slice(match.from, match.to).startsWith(name));
+  }
+  assert.equal(logSourceLocation('file.kt:0'), null);
+  assert.equal(logSourceLocation('file.java:abc'), null);
+  assert.equal(logSourceLocation('Unknown Source:44'), null);
+});
+
+test('preserves ordinary output, source, level and multiline stack context', () => {
+  const buffer = createLogBuffer();
+  buffer.append({ source: 'build', type: 'stdout', data:
+    'compiling module 1\r\nBUILD FAILED\n    at com.demo.Build.main(Build.kt:45)\nCaused by: text\nordinary\nwarning: deprecated\nBUILD SUCCESSFUL\n' });
+  buffer.append({ type: 'stdout', data: '正在连接 192.168.0.1' });
+  const { rows } = buffer.snapshot();
+  assert.deepEqual(rows.map(row => row.type), [
+    'info', 'error', 'error', 'error', 'info', 'warning', 'success', 'info'
+  ]);
+  assert.equal(rows[0].content, 'compiling module 1');
+  assert.equal(rows.at(-1).source, 'system');
+  assert.deepEqual(selectLogRows(rows, { level: 'error', source: 'build' }).visible, rows.slice(1, 4));
+});
+
+test('build chunks reassemble across events and channels, respecting clear', () => {
+  const buffer = createLogBuffer();
+  const write = (data, type = 'stdout') => buffer.append({ source: 'build', type, stream: true, data });
+  write('BUILD FAI');
+  write('w: abc\n', 'stderr');
+  write('LED\r\nnext');
+  write(' line\n');
+  assert.deepEqual(buffer.snapshot().rows.map(row => [row.content, row.type]), [
+    ['BUILD FAILED', 'error'], ['w: abc', 'warning'], ['next line', 'info']
+  ]);
+  write('old');
+  buffer.clear();
+  write('new');
+  assert.deepEqual(buffer.snapshot().rows.map(row => row.content), ['new']);
+});
+
+test('Logcat levels respect time, brief and threadtime formats and stale sessions are rejected', () => {
+  const buffer = createLogBuffer();
+  const input = {
+    logcatId: 'latest', type: 'stdout', data: [
+      '01-20 20:01:01.001 D/DebugTag(  123): event',
+      '01-20 20:01:01.001  123  124 W Runtime: warning',
+      'E/AndroidRuntime(123): main',
+      '01-20 20:01:01.001 I/Info(123): message with Error text',
+      'F/System(123): crash'
+    ].join('\n')
+  };
+  assert.equal(acceptsLog(input, null), false);
+  assert.equal(acceptsLog(input, { id: 'old' }), false);
+  assert.equal(acceptsLog(input, { id: 'latest', stopping: true }), false);
+  assert.equal(acceptsLog(input, { id: 'latest' }), true);
+  assert.equal(acceptsLog({ data: 'other' }, null), true);
+  assert.equal(acceptsLog({ data: null }, null), false);
+  buffer.append(input);
+  const { rows } = buffer.snapshot();
+  assert.ok(rows.every(row => row.source === 'logcat'));
+  assert.deepEqual(rows.map(row => row.type), ['debug', 'warning', 'error', 'info', 'error']);
+});
+
+test('literal matching and highlighting stay independent from source, severity and match-only filters', () => {
+  const buffer = createLogBuffer();
+  buffer.append({ type: 'stdout', data: '[a]+ [A]+\nordinary\n[A]+\nwarning: [a]+' });
+  const { rows } = buffer.snapshot();
+  const query = '[a]+';
+  const result = selectLogRows(rows, { query });
+  assert.equal(result.visible.length, 4);
+  assert.deepEqual(result.matches.map(m => m.line), [1, 3, 4]);
+  assert.deepEqual(highlightRanges(rows[0], result.needle, false), [[10, 14], [15, 19]]);
+  assert.equal(selectLogRows(rows, { query, sensitive: true, only: true }).visible.length, 2);
+  assert.equal(selectLogRows(rows, { query, only: true, level: 'warning' }).visible.length, 1);
+  assert.deepEqual(selectLogRows(rows, { query: '(', only: true }).visible, []);
+  assert.equal(selectLogRows(rows, { query: '', only: true }).visible.length, 4);
+});
+
+test('APK progress in place is isolated per device and remains bounded when older rows roll off', () => {
+  const buffer = createLogBuffer(2);
+  const progress = (progressId, percent) => buffer.append({ source: 'apk', progressId, percent, data: '传输 ' + percent + '%' });
+  progress('a', 10);
+  const before = buffer.snapshot();
+  progress('b', 12);
+  progress('a', 90);
+  assert.deepEqual(buffer.snapshot().rows.map(row => row.percent), [90, 12]);
+  assert.equal(before.rows[0].percent, 10);
+  progress('c', 5);
+  progress('a', 100);
+  assert.deepEqual(buffer.snapshot().rows.map(row => row.percent), [5, 100]);
+  assert.equal(buffer.snapshot().removed, 2);
+});
+
+test('large batches, long lines and frequent matches are bounded', () => {
+  const buffer = createLogBuffer(200);
+  buffer.append({ type: 'stdout', data: Array.from({ length: 25000 }, (_, i) => 'row ' + i).join('\n') });
+  const { rows, removed } = buffer.snapshot();
+  assert.equal(rows.length, 200);
+  assert.equal(removed, 24800);
+  assert.equal(rows.at(-1).content, 'row 24999');
+  buffer.append({ data: 'x'.repeat(130000) });
+  const last = buffer.snapshot().rows.at(-1);
+  assert.ok(last.content.length < 33000);
+  assert.equal(highlightRanges(last, 'x', false).length, 128);
+  const small = createLogBuffer(10, 12);
+  small.append({ data: 'first\nsecond\nthird' });
+  assert.deepEqual(small.snapshot().rows.map(row => row.content), ['second', 'third']);
+});

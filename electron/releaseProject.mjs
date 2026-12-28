@@ -41,11 +41,29 @@ async function findApplication(projectPath) {
   return fallback || { dir: join(projectPath, 'app'), prefix: ':app:', script: '' };
 }
 
-export function runReleaseGradle(projectPath, args, onOutput) {
+// gradlew.bat 由 cmd 启动，单独结束 cmd 会留下仍在编译的 Java 子进程。
+function stopGradle(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform !== 'win32') {
+    child.kill();
+    return;
+  }
+  const taskkill = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+  execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], {
+    windowsHide: true, shell: false, timeout: 5000
+  }, error => {
+    if (error && child.exitCode === null && child.signalCode === null) child.kill();
+  });
+}
+
+export function runGradle(projectPath, args, onOutput, signal) {
+  signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const gradle = spawn('.\\gradlew.bat', [...args, '--console=plain'], {
       cwd: projectPath, shell: true, windowsHide: true
     });
+    const stop = () => stopGradle(gradle);
+    signal?.addEventListener('abort', stop, { once: true });
     let report = '';
     let pending = '';
     function capture(line) {
@@ -53,18 +71,23 @@ export function runReleaseGradle(projectPath, args, onOutput) {
     }
     gradle.stdout.setEncoding('utf8');
     gradle.stdout.on('data', data => {
+      if (signal?.aborted) return;
       const lines = (pending + data).split(/\r?\n/);
       pending = lines.pop();
       lines.forEach(capture);
       onOutput?.('stdout', data);
     });
     gradle.stderr.setEncoding('utf8');
-    gradle.stderr.on('data', data => onOutput?.('stderr', data));
+    gradle.stderr.on('data', data => {
+      if (!signal?.aborted) onOutput?.('stderr', data);
+    });
     gradle.once('error', reject);
-    gradle.once('close', (code, signal) => {
+    gradle.once('close', (code, exitSignal) => {
+      signal?.removeEventListener('abort', stop);
+      if (signal?.aborted) return reject(signal.reason);
       capture(pending);
       if (code === 0) resolve(report);
-      else reject(new Error('Gradle 执行失败 (' + (signal || 'exit code ' + code) + ')'));
+      else reject(new Error('Gradle 执行失败 (' + (exitSignal || 'exit code ' + code) + ')'));
     });
   });
 }
@@ -102,7 +125,7 @@ export async function readReleaseProject(projectPath, refresh = false) {
     findApplication(projectPath)
   ]);
   if (refresh) {
-    const report = await runReleaseGradle(projectPath, [module.prefix + 'signingReport', '-q']);
+    const report = await runGradle(projectPath, [module.prefix + 'signingReport', '-q']);
     return { branch, signing: signingStates(parseReleaseSigningReport(report)) };
   }
   const hasConfig = /\bsigningConfig\b\s*(?:=\s*)?(?!null\b)[\w$.(]/.test(module.script);
@@ -181,14 +204,15 @@ async function findApkSigner(projectPath) {
   }
 }
 
-export async function verifyReleaseApk(apkPath, expected, jar) {
+export async function verifyReleaseApk(apkPath, expected, jar, signal) {
+  signal?.throwIfAborted();
   const store = expected?.store ? basename(expected.store) : null;
   const fallback = /-unsigned\.apk$/i.test(apkPath) || expected?.status === 'unsigned' ? 'unsigned' : 'unavailable';
   if (!jar) return { status: fallback, reason: '未找到 Android SDK 的 apksigner' };
   const java = process.env.JAVA_HOME ? join(process.env.JAVA_HOME, 'bin', 'java.exe') : 'java';
   try {
     const { stdout } = await execFileAsync(java, ['-jar', jar, 'verify', '--print-certs', apkPath], {
-      windowsHide: true, timeout: 45000, encoding: 'utf8'
+      signal, windowsHide: true, timeout: 45000, encoding: 'utf8'
     });
     const signers = [...stdout.matchAll(/^Signer #\d+ certificate SHA-256 digest:\s*(.+)$/gmi)]
       .map(match => fingerprint(match[1])).filter(Boolean);
@@ -199,6 +223,7 @@ export async function verifyReleaseApk(apkPath, expected, jar) {
       store, sha256, expectedSha256: expected.sha256
     };
   } catch (error) {
+    signal?.throwIfAborted();
     const output = (error.stderr || '') + (error.stdout || '');
     if (/DOES NOT VERIFY|Missing META-INF\/MANIFEST.MF|No signatures/i.test(output)) {
       return { status: fallback === 'unsigned' ? 'unsigned' : 'invalid', reason: output.trim().slice(0, 350) };
@@ -207,24 +232,26 @@ export async function verifyReleaseApk(apkPath, expected, jar) {
   }
 }
 
-export async function buildReleaseApks(projectPath, log) {
+export async function buildReleaseApks(projectPath, log, signal) {
   const [module, branch] = await Promise.all([findApplication(projectPath), readGitHead(projectPath).catch(() => null)]);
   const startedAt = Date.now();
-  const output = await runReleaseGradle(projectPath, [
+  const output = await runGradle(projectPath, [
     module.prefix + 'signingReport', module.prefix + 'assembleRelease'
-  ], log);
+  ], log, signal);
+  signal?.throwIfAborted();
   const report = parseReleaseSigningReport(output);
   const variants = Object.keys(report);
   const project = { branch, signing: signingStates(report) };
   const apkRoot = join(module.dir, 'build', 'outputs', 'apk');
   let apks = await collectApks(apkRoot, variants, startedAt);
   if (!apks.length) apks = await collectApks(join(module.dir, 'release'), variants, startedAt, true);
+  signal?.throwIfAborted();
   if (!apks.length) throw new Error('Gradle 已执行完成，但未找到生成的 Release APK');
   log('stdout', '\n正在校验 APK 签名…\n');
   const jar = await findApkSigner(projectPath).catch(() => null);
   for (const apk of apks) {
     const variant = apk.variant || (variants.length === 1 ? variants[0] : null);
-    apk.verification = await verifyReleaseApk(apk.path, report[variant], jar);
+    apk.verification = await verifyReleaseApk(apk.path, report[variant], jar, signal);
     apk.signing = apk.verification.status;
   }
   return { project, apks };

@@ -1,536 +1,377 @@
 <template>
-  <div class="class-tree-container">
-    <!-- 搜索栏 -->
+  <section class="class-tree-container">
     <div class="search-bar">
-      <a-input
-        v-model:value="searchText"
-        placeholder="搜索类名（支持缩写，如 RA 匹配 RobotActivity）"
-        :suffix="h(SearchOutlined)"
-        @input="handleSearch"
-        allow-clear
-      />
-      <a-button
-        :icon="h(ClearOutlined)"
-        @click="clearSearch"
-        :disabled="!searchText"
-        title="清空搜索"
-      />
-      <a-button
-        :icon="h(ReloadOutlined)"
-        @click="refreshTree"
-        :loading="loading"
-        title="刷新树"
-      />
+      <a-input ref="searchBox" v-model:value="input" placeholder="类名、缩写或包路径" allow-clear
+        aria-label="搜索类" :maxlength="512" @keydown="navigate($event, true)">
+        <template #prefix><SearchOutlined /></template>
+        <template #suffix>
+          <a-popover placement="bottomRight">
+            <template #content>
+              <div class="search-help">
+                <code>RA / RobAct</code><span>驼峰缩写</span>
+                <code>Robot*Adapter</code><span>通配符或空格分词</span>
+                <code>ui.main.RA</code><span>限定包名</span>
+                <code>Adapter.kt</code><span>按文件名或语言</span>
+                <code>RobotActivity:42</code><span>跳到指定行</span>
+                <code>↑ ↓ / Enter</code><span>选择结果并浏览</span>
+              </div>
+            </template>
+            <QuestionCircleOutlined aria-label="搜索语法" />
+          </a-popover>
+        </template>
+      </a-input>
+      <a-button :icon="h(ReloadOutlined)" :loading="loading" :disabled="!projectPath" title="重新扫描项目源码"
+        aria-label="刷新类树" @click="refreshTree" />
     </div>
-
-    <!-- 树形结构 -->
-    <div class="tree-content">
-      <a-spin :spinning="loading" tip="正在加载类结构...">
-        <a-tree
-          v-if="filteredTreeData.length > 0"
-          :tree-data="filteredTreeData"
-          :expanded-keys="expandedKeys"
-          :auto-expand-parent="autoExpandParent"
-          @expand="onExpand"
-          :show-icon="true"
-          blockNode
-        >
-          <template #title="nodeData">
-            <div class="tree-node-wrapper">
-              <span
-                :class="['tree-node-title', { 'class-node': nodeData.isClass, 'package-node': !nodeData.isClass }]"
-                @click="handleNodeClick(nodeData.isClass, nodeData.filePath)"
-                @dblclick="handleNodeDoubleClick(nodeData.isClass, nodeData.filePath)"
-              >
-                {{ nodeData.title }}
-              </span>
-              <a-tooltip v-if="nodeData.isClass && nodeData.filePath" title="打开文件">
-                <a-button
-                  type="text"
-                  size="small"
-                  :icon="h(FolderOpenOutlined)"
-                  class="open-file-btn"
-                  @click.stop="openFile(nodeData.filePath)"
-                />
-              </a-tooltip>
-            </div>
-          </template>
-          <template #icon="{ isClass }">
-            <FileTextOutlined v-if="isClass" style="color: #52c41a;" />
-            <FolderOutlined v-else style="color: #1890ff;" />
-          </template>
-        </a-tree>
-        <a-empty v-else :description="emptyDescription" :image="Empty.PRESENTED_IMAGE_SIMPLE" />
-      </a-spin>
+    <div class="tree-controls">
+      <a-radio-group v-model:value="layout" size="small" aria-label="类树布局">
+        <a-radio-button value="tree"><ApartmentOutlined /> 树形</a-radio-button>
+        <a-radio-button value="list"><UnorderedListOutlined /> 列表</a-radio-button>
+      </a-radio-group>
+      <span class="count">{{ query ? '匹配 ' : '共 ' }}{{ documents.length }} 个类</span>
+      <template v-if="layout === 'tree'">
+        <a-checkbox v-model:checked="compact" title="合并仅有一个子包或类的路径">紧凑路径</a-checkbox>
+        <a-button size="small" type="text" :disabled="!tree.packageKeys.size" :icon="h(allExpanded ? ShrinkOutlined : ArrowsAltOutlined)"
+          :title="allExpanded ? '全部收起' : '全部展开'" @click="toggleAll" />
+      </template>
+      <span v-else class="hint">{{ query ? '按相关度排序' : '按名称排序' }}</span>
     </div>
-  </div>
+    <div class="tree-content" ref="viewport" tabindex="0" role="tree" aria-label="项目类"
+      @scroll="offset = $event.currentTarget.scrollTop" @keydown="navigate($event, false)">
+      <div class="empty" v-if="loading"><a-spin tip="正在索引 Java / Kotlin 源码…" /></div>
+      <div class="empty" v-else-if="!rows.length">
+        <a-empty :description="emptyDescription" :image="Empty.PRESENTED_IMAGE_SIMPLE" />
+        <a-button v-if="error" @click="refreshTree">重新加载</a-button>
+      </div>
+      <div v-else :style="{ height: rows.length * rowHeight + 'px', position: 'relative' }">
+        <div :style="{ transform: 'translateY(' + first * rowHeight + 'px)' }">
+          <div v-for="(item, index) in rendered" :key="item.id"
+            class="class-row" role="treeitem" :aria-level="item.depth + 1" :aria-selected="cursor === first + index"
+            :aria-expanded="item.children ? expanded.has(item.id) : undefined"
+            :style="{ paddingLeft: 8 + Math.min(item.depth, 10) * 16 + 'px', height: rowHeight + 'px' }"
+            :title="item.doc ? item.doc.fullName + '\n' + item.doc.filePath : item.id"
+            @click="selectRow(first + index)" @dblclick="item.doc && preview(item.doc)">
+            <template v-if="item.children">
+              <RightOutlined class="arrow" :class="{ down: expanded.has(item.id) }" />
+              <FolderOutlined class="folder" /><span class="ws-truncate">{{ item.title }}</span>
+            </template>
+            <a-dropdown v-else :trigger="['contextmenu']" @openChange="open => { if (open) cursor = first + index }">
+              <div class="class-file">
+                <span class="language" :class="{ kotlin: item.doc.language === 'Kotlin' }">{{ item.doc.language[0] }}</span>
+                <div class="class-text">
+                  <div class="name">
+                    <span v-if="item.trail" class="trail" dir="rtl"><bdi>{{ item.trail }}.</bdi></span>
+                    <span class="ws-truncate"><span v-for="(part, i) in highlightParts(item.doc)" :key="i" :class="{ hit: part.match }">{{ part.text }}</span></span>
+                    <span v-if="item.duplicate" class="duplicate ws-truncate">{{ item.doc.sourceRoot }}</span>
+                  </div>
+                  <div v-if="layout === 'list'" class="location ws-truncate">{{ item.doc.packageName || '默认包' }} · {{ item.doc.sourceRoot }} · {{ item.doc.relativePath?.split('/').pop() }}</div>
+                </div>
+                <div class="inline-actions">
+                  <a-button size="small" type="text" :icon="h(EyeOutlined)" title="浏览源码" @click.stop="preview(item.doc)" />
+                  <a-button size="small" type="text" :icon="h(CopyOutlined)" title="复制类名" @click.stop="copy(item.doc, 'simpleName')" />
+                </div>
+              </div>
+              <template #overlay>
+                <a-menu @click="action(item.doc, $event.key)">
+                  <a-menu-item key="view"><EyeOutlined /> 浏览源码</a-menu-item>
+                  <a-menu-item key="external"><ExportOutlined /> 外部打开</a-menu-item>
+                  <a-menu-divider />
+                  <a-menu-item v-for="(label, key) in copyLabels" :key="key">复制{{ label }}</a-menu-item>
+                </a-menu>
+              </template>
+            </a-dropdown>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div v-if="selected && !loading" class="details">
+      <span class="ws-truncate" :title="selected.filePath">{{ selected.relativePath || selected.filePath }}</span>
+      <div>
+        <a-button size="small" type="primary" :icon="h(EyeOutlined)" @click="preview(selected)">浏览源码</a-button>
+        <a-button size="small" type="text" @click="copy(selected, 'simpleName')">复制类名</a-button>
+        <a-button size="small" type="text" @click="copy(selected, 'fullName')">复制限定名</a-button>
+        <a-button size="small" type="text" @click="copy(selected, 'filePath')">复制完整路径</a-button>
+        <a-button size="small" type="text" :icon="h(ExportOutlined)" title="外部打开" @click="openExternal(selected)" />
+      </div>
+    </div>
+    <ClassSourceViewer v-if="viewing" :doc="viewing" :target-line="parseClassQuery(query).line"
+      :has-previous="viewerIndex > 0" :has-next="viewerIndex + 1 < files.length"
+      @step="preview(files[viewerIndex + $event])" @close="closeViewer"
+      @copy="copy(viewing, $event)" @external="openExternal(viewing)" />
+  </section>
 </template>
 
 <script setup>
-import { ref, computed, watch, h } from 'vue';
-import { message, Empty } from 'ant-design-vue';
+import { computed, defineAsyncComponent, h, nextTick, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { Empty, message } from 'ant-design-vue';
 import {
-  SearchOutlined,
-  ClearOutlined,
-  ReloadOutlined,
-  FileTextOutlined,
-  FolderOutlined,
-  FolderOpenOutlined
+  ApartmentOutlined, ArrowsAltOutlined, CopyOutlined, EyeOutlined, ExportOutlined, FolderOutlined,
+  QuestionCircleOutlined, ReloadOutlined, RightOutlined, SearchOutlined, ShrinkOutlined, UnorderedListOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
-import { ClassSearchEngine } from '@/utils/classSearchEngine';
+import { ClassSearchEngine, parseClassQuery } from '@/utils/classSearchEngine';
+import { classDocument, buildClassTree, highlightParts, visibleClassRows } from '@/utils/classTree';
 
-const projectStore = useProjectStore();
-const searchEngine = new ClassSearchEngine();
-
-// 状态
+const ClassSourceViewer = defineAsyncComponent(() => import('./ClassSourceViewer.vue'));
+const props = defineProps({ location: Object });
+const emit = defineEmits(['locationDone']);
+const project = useProjectStore();
+const projectPath = computed(() => project.selectedProject?.isApkOnly ? null : project.selectedProject?.path);
 const loading = ref(false);
-const searchText = ref('');
-const treeData = ref([]);
-const rawClasses = ref([]); // 保存原始类列表
-const expandedKeys = ref([]);
-const autoExpandParent = ref(false);
-const allNodeKeys = ref(new Set());
+const error = ref('');
+const classes = shallowRef([]);
+const search = new ClassSearchEngine();
+const input = ref('');
+const query = ref('');
+const searchBox = ref(null);
+const layout = ref('tree');
+const compact = ref(true);
+const expanded = shallowRef(new Set());
+const viewport = ref(null);
+const cursor = ref(0);
+const offset = ref(0);
+const height = ref(600);
+const viewing = shallowRef(null);
+let serial = 0;
 
-// 自定义防抖函数（不再需要，computed 已经足够快）
-// 但为了避免在输入时频繁重新计算，保留一个简单的输入防抖
-const debouncedSearchText = ref('');
+const documents = computed(() => {
+  const all = classes.value;
+  return query.value ? search.search(query.value, projectPath.value, all.length) : all;
+});
+const tree = computed(() => buildClassTree(documents.value, compact.value));
+const allExpanded = computed(() => expanded.value.size === tree.value.packageKeys.size);
+const rows = computed(() => layout.value === 'list'
+  ? documents.value.map(doc => ({ id: doc.id, depth: 0, doc }))
+  : visibleClassRows(tree.value.nodes, expanded.value));
+const selected = computed(() => rows.value[cursor.value]?.doc);
+const files = computed(() => rows.value.filter(row => row.doc).map(row => row.doc));
+const viewerIndex = computed(() => files.value.indexOf(viewing.value));
+const rowHeight = computed(() => layout.value === 'list' ? 54 : 32);
+// Mount only the visible rows, even when a broad search matches the entire project.
+const first = computed(() => Math.max(0, Math.floor(offset.value / rowHeight.value) - 6));
+const rendered = computed(() => rows.value.slice(first.value, first.value + Math.ceil(height.value / rowHeight.value) + 12));
+const emptyDescription = computed(() => error.value || (!projectPath.value ? '请选择包含源码的项目'
+  : query.value ? '未找到匹配的类' : '未找到 Java / Kotlin 源码'));
 
-watch(searchText, (newValue, _oldValue, onCleanup) => {
-  const searchTimer = setTimeout(() => {
-    debouncedSearchText.value = newValue;
-  }, 150);
+function setQuery() {
+  const text = input.value.trim();
+  if (!!text !== !!query.value) layout.value = text ? 'list' : 'tree';
+  query.value = text;
+}
 
-  onCleanup(() => clearTimeout(searchTimer));
+watch(input, (_, __, cleanup) => {
+  const timer = setTimeout(setQuery, 100);
+  cleanup(() => clearTimeout(timer));
 });
 
-// 监听项目切换，自动刷新树
-watch(() => projectStore.selectedProject, (newProject, oldProject) => {
-  // 先清空所有数据，避免 Ant Design Vue 树组件渲染错误
-  treeData.value = [];
-  rawClasses.value = [];
-  expandedKeys.value = [];
-
-  if (newProject) {
-    // 使用 nextTick 确保 DOM 更新后再加载新数据
-    setTimeout(() => {
-      refreshTree();
-    }, 0);
+watch([documents, layout, compact], () => {
+  if (layout.value === 'tree') {
+    expanded.value = query.value ? new Set(tree.value.packageKeys)
+      : new Set(tree.value.nodes.filter(node => node.children).map(node => node.id));
   }
+  cursor.value = 0;
+  offset.value = 0;
+  if (viewport.value) viewport.value.scrollTop = 0;
+});
+
+watch(projectPath, () => {
+  input.value = '';
+  setQuery();
+  refreshTree();
 }, { immediate: true });
 
-// 刷新树结构
 async function refreshTree() {
-  const project = projectStore.selectedProject;
-  if (!project || project.isApkOnly) {
-    treeData.value = [];
-    rawClasses.value = [];
-    return;
-  }
-
-  loading.value = true;
+  const path = projectPath.value;
+  const request = ++serial;
+  error.value = '';
+  viewing.value = null;
+  loading.value = !!path;
+  search.buildIndex([]);
+  classes.value = [];
+  if (!path) return;
   try {
-    const result = await window.electronAPI.getProjectClassTree(project.path);
-
-    if (result.success) {
-      // 保存原始类列表
-      rawClasses.value = result.classes.map(cls => ({
-        fullName: cls.className,
-        simpleName: cls.className.split('.').pop(),
-        packageName: cls.className.split('.').slice(0, -1).join('.'),
-        filePath: cls.filePath,
-        projectPath: project.path
-      }));
-
-      // 建立搜索引擎索引
-      searchEngine.buildIndex(rawClasses.value);
-
-      // 保存当前展开状态
-      const currentExpandedKeys = new Set(expandedKeys.value);
-
-      // 构建树结构
-      treeData.value = buildTreeFromClasses(result.classes);
-
-      // 恢复展开状态
-      expandedKeys.value = Array.from(currentExpandedKeys).filter(key =>
-        allNodeKeys.value.has(key)
-      );
-
-      message.success(`已加载 ${rawClasses.value.length} 个类`);
-    } else {
-      message.error('加载类结构失败: ' + result.error);
-      treeData.value = [];
-      rawClasses.value = [];
+    const result = await window.electronAPI.getProjectClassTree(path);
+    if (serial !== request) return;
+    if (!result.success) throw new Error(result.error);
+    classes.value = result.classes.map(entry => classDocument(entry, path));
+    search.buildIndex(classes.value);
+    if (props.location) {
+      input.value = props.location.name + ':' + props.location.line;
+      setQuery();
+      await nextTick();
+      if (serial !== request) return;
+      const matching = documents.value.filter(doc => doc.relativePath.split('/').pop() === props.location.name);
+      if (matching.length && new Set(matching.map(doc => doc.filePath)).size === 1) {
+        preview(matching.findLast(doc => doc.line <= props.location.line) || matching[0]);
+      } else {
+        emit('locationDone', false);
+        message.info(matching.length ? '存在同名源码，请按模块选择文件' : '当前项目中未找到对应源码');
+      }
     }
-  } catch (error) {
-    message.error('加载类结构失败: ' + error.message);
-    treeData.value = [];
-    rawClasses.value = [];
+  } catch (e) {
+    if (serial === request) error.value = e.message || '读取类树失败';
   } finally {
-    loading.value = false;
+    if (serial === request) loading.value = false;
   }
 }
 
-// 从类列表构建树结构
-function buildTreeFromClasses(classes) {
-  const root = {};
-  allNodeKeys.value.clear();
+function toggleAll() {
+  cursor.value = 0;
+  expanded.value = allExpanded.value ? new Set() : new Set(tree.value.packageKeys);
+  viewport.value.scrollTop = 0;
+}
 
-  classes.forEach(({ className, filePath }) => {
-    const parts = className.split('.');
-    let current = root;
+function selectRow(index) {
+  cursor.value = index;
+  const node = rows.value[index];
+  if (!node?.children) return;
+  const next = new Set(expanded.value);
+  if (next.has(node.id)) next.delete(node.id);
+  else next.add(node.id);
+  expanded.value = next;
+}
 
-    parts.forEach((part, index) => {
-      const isLast = index === parts.length - 1;
-      const key = parts.slice(0, index + 1).join('.');
-
-      allNodeKeys.value.add(key);
-
-      if (!current[part]) {
-        current[part] = {
-          name: part,
-          key: key,
-          children: {},
-          isClass: isLast,
-          filePath: isLast ? filePath : null,
-          fullPath: className
-        };
-      }
-
-      current = current[part].children;
-    });
+function reveal(index) {
+  cursor.value = index;
+  nextTick(() => {
+    if (!viewport.value) return;
+    const top = index * rowHeight.value;
+    const bottom = top + rowHeight.value - viewport.value.clientHeight;
+    viewport.value.scrollTop = Math.max(bottom, Math.min(viewport.value.scrollTop, top));
   });
-
-  return convertToTreeData(root);
 }
 
-// 转换为 Ant Design Tree 数据格式，合并空文件夹
-function convertToTreeData(node, parentKey = '') {
-  const result = [];
-
-  Object.values(node).forEach(item => {
-    const childrenArray = convertToTreeData(item.children, item.key);
-
-    // 如果当前节点是包（非类）且只有一个子节点也是包，则合并
-    if (!item.isClass && childrenArray.length === 1 && !childrenArray[0].isClass) {
-      const child = childrenArray[0];
-      result.push({
-        title: `${item.name}.${child.title}`,
-        key: child.key,
-        isClass: child.isClass,
-        fullPath: child.fullPath,
-        children: child.children,
-        filePath: child.filePath
-      });
-    } else {
-      result.push({
-        title: item.name,
-        key: item.key,
-        isClass: item.isClass,
-        fullPath: item.fullPath,
-        children: childrenArray.length > 0 ? childrenArray : undefined,
-        filePath: item.filePath
-      });
-    }
-  });
-
-  return result;
+function preview(doc) {
+  if (!doc) return;
+  viewing.value = doc;
+  reveal(rows.value.findIndex(row => row.doc === doc));
 }
 
-// 搜索过滤 - 使用新的搜索引擎
-const filteredTreeData = computed(() => {
-  const searchQuery = debouncedSearchText.value.trim();
-  if (!searchQuery) {
-    return treeData.value;
-  }
-
-  // 使用搜索引擎进行搜索
-  const project = projectStore.selectedProject;
-  const searchResults = searchEngine.search(
-    searchQuery,
-    project?.path,
-    30 // 只返回前30个最相关的结果，避免显示太多噪音
-  );
-
-  if (searchResults.length === 0) {
-    return [];
-  }
-
-  // 将搜索结果转换为树结构
-  const root = {};
-  const matchedKeys = new Set();
-
-  searchResults.forEach(result => {
-    const parts = result.fullName.split('.');
-    let current = root;
-
-    parts.forEach((part, index) => {
-      const isLast = index === parts.length - 1;
-      const key = parts.slice(0, index + 1).join('.');
-      matchedKeys.add(key);
-
-      if (!current[part]) {
-        current[part] = {
-          name: part,
-          key: key,
-          children: {},
-          isClass: isLast,
-          filePath: isLast ? result.filePath : null,
-          fullPath: result.fullName,
-          score: isLast ? result.score : 0,
-          matchType: isLast ? result.matchType : null,
-          highlights: isLast ? result.highlights : []
-        };
-      }
-
-      current = current[part].children;
-    });
-  });
-
-  // 自动展开所有匹配的节点
-  expandedKeys.value = Array.from(matchedKeys);
-  autoExpandParent.value = true;
-
-  return convertToTreeData(root);
-});
-
-const emptyDescription = computed(() =>
-  debouncedSearchText.value.trim() ? '未找到匹配的类' : '未找到 Java/Kotlin 类文件'
-);
-
-// 防抖搜索（已经不需要单独的函数，computed 会自动处理）
-const handleSearch = () => {
-  autoExpandParent.value = true;
-};
-
-// 清空搜索
-function clearSearch() {
-  searchText.value = '';
-  debouncedSearchText.value = '';
-  autoExpandParent.value = false;
+function closeViewer() {
+  viewing.value = null;
+  if (props.location) emit('locationDone', true);
 }
 
-// 展开/收起节点
-function onExpand(keys) {
-  expandedKeys.value = keys;
-  autoExpandParent.value = false;
-}
-
-// 点击节点复制文件路径
-function handleNodeClick(isClass, filePath) {
-  if (isClass && filePath) {
-    navigator.clipboard.writeText(filePath).then(() => {
-      message.success(`已复制路径: ${filePath}`);
-    }).catch(() => {
-      message.error('复制失败');
-    });
-  }
-}
-
-// 双击节点打开文件
-async function handleNodeDoubleClick(isClass, filePath) {
-  if (isClass && filePath) {
-    await openFile(filePath);
-  }
-}
-
-// 打开文件（使用比对工具）
-async function openFile(filePath) {
-  const project = projectStore.selectedProject;
-  if (!project) {
-    message.error('未选择项目');
+async function navigate(event, inSearch) {
+  if (event.isComposing || event.target.closest('button')) return;
+  const { key } = event;
+  if (key === 'Escape' && inSearch) {
+    input.value = '';
+    setQuery();
     return;
   }
-
-  try {
-    const result = await window.electronAPI.openFile(project.path, filePath);
-
-    if (result.success) {
-      message.success('已打开文件');
-    } else {
-      message.error('打开文件失败: ' + result.error);
+  if (inSearch && !['ArrowUp', 'ArrowDown', 'Enter'].includes(key)) return;
+  if (inSearch && input.value.trim() !== query.value) {
+    setQuery();
+    await nextTick();
+  }
+  if (!rows.value.length) return;
+  const index = cursor.value;
+  const item = rows.value[index];
+  if (key === 'ArrowDown' || key === 'ArrowUp') {
+    reveal(Math.max(0, Math.min(rows.value.length - 1, index + (key === 'ArrowDown' ? 1 : -1))));
+  } else if (key === 'Enter') {
+    if (item.doc) preview(item.doc);
+    else selectRow(index);
+  } else if (key === 'ArrowRight' && item.children) {
+    if (expanded.value.has(item.id)) reveal(index + 1);
+    else selectRow(index);
+  } else if (key === 'ArrowLeft') {
+    if (expanded.value.has(item.id)) selectRow(index);
+    else if (item.depth) {
+      let parent = index - 1;
+      while (rows.value[parent].depth >= item.depth) parent--;
+      reveal(parent);
     }
-  } catch (error) {
-    message.error('打开文件失败: ' + error.message);
+  } else if (key.toLowerCase() === 'c' && event.ctrlKey && item.doc) {
+    copy(item.doc, event.shiftKey ? 'filePath' : 'simpleName');
+  } else return;
+  event.preventDefault();
+}
+
+const copyLabels = { simpleName: '类名', fullName: '完整限定名', filePath: '完整路径', relativePath: '相对路径' };
+async function copy(doc, field) {
+  try {
+    await navigator.clipboard.writeText(doc[field]);
+    message.success({ content: '已复制' + copyLabels[field], key: 'class-copy' });
+  } catch { message.error('无法写入剪贴板'); }
+}
+async function openExternal(doc) {
+  try {
+    const result = await window.electronAPI.openFile(doc.projectPath, doc.filePath);
+    if (!result.success) throw new Error(result.error);
+  } catch (e) { message.error(e.message || '打开失败'); }
+}
+function action(doc, key) {
+  if (key === 'view') preview(doc);
+  else if (key === 'external') openExternal(doc);
+  else copy(doc, key);
+}
+
+const resize = new ResizeObserver(([entry]) => { height.value = entry.contentRect.height; });
+function focusSearch(event) {
+  if (!viewport.value?.getClientRects().length) return;
+  if (event.ctrlKey && event.key.toLowerCase() === 'f' && !viewing.value && !document.querySelector('.ant-modal-wrap:not([style*="display: none"])')) {
+    event.preventDefault();
+    searchBox.value?.focus({ cursor: 'all' });
   }
 }
+function gitChanged(event) {
+  if (event.detail?.projectPath === projectPath.value) refreshTree();
+}
+onMounted(() => {
+  resize.observe(viewport.value);
+  window.addEventListener('keydown', focusSearch);
+  window.addEventListener('wam:git-worktree-changed', gitChanged);
+  searchBox.value?.focus();
+});
+onBeforeUnmount(() => {
+  serial++;
+  resize.disconnect();
+  window.removeEventListener('keydown', focusSearch);
+  window.removeEventListener('wam:git-worktree-changed', gitChanged);
+});
 </script>
 
 <style scoped>
 .class-tree-container {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  background: #1f1f1f;
+  display: flex; flex-direction: column; flex: 1; min-height: 0;
+  background: var(--ws-panel); color: var(--ws-body); font-size: 13px;
 }
-
-:global(.ant-theme-dark) .class-tree-container {
-  background: #1f1f1f;
-}
-
-.search-bar {
-  display: flex;
-  gap: 8px;
-  padding: 12px;
-  border-bottom: 1px solid #3c3c3c;
-  background: #252526;
-}
-
-:global(.ant-theme-dark) .search-bar {
-  border-bottom-color: #3c3c3c;
-  background: #252526;
-}
-
-.search-bar :deep(.ant-input-affix-wrapper) {
-  flex: 1;
-  background: #1e1e1e;
-  border-color: #3c3c3c;
-  color: #d4d4d4;
-}
-
-.search-bar :deep(.ant-input-affix-wrapper:hover) {
-  border-color: #1890ff;
-}
-
-.search-bar :deep(.ant-input-affix-wrapper-focused) {
-  border-color: #1890ff;
-  box-shadow: 0 0 0 2px rgba(24, 144, 255, 0.2);
-}
-
-.search-bar :deep(.ant-input) {
-  background: transparent;
-  color: #d4d4d4;
-}
-
-.search-bar :deep(.ant-input::placeholder) {
-  color: #858585;
-}
-
-.tree-content {
-  flex: 1;
-  overflow-y: auto;
-  padding: 12px;
-  background: #1e1e1e;
-}
-
-/* 树节点样式优化 */
-.tree-content :deep(.ant-tree) {
-  background: transparent;
-  color: #d4d4d4;
-}
-
-.tree-content :deep(.ant-tree-node-content-wrapper) {
-  color: #d4d4d4;
-}
-
-.tree-content :deep(.ant-tree-node-content-wrapper:hover) {
-  background-color: rgba(255, 255, 255, 0.08);
-}
-
-.tree-content :deep(.ant-tree-node-selected) {
-  background-color: rgba(24, 144, 255, 0.15) !important;
-}
-
-.tree-content :deep(.ant-tree-switcher) {
-  color: #858585;
-}
-
-.tree-content :deep(.ant-tree-switcher:hover) {
-  color: #d4d4d4;
-}
-
-.tree-node-title {
-  display: inline-block;
-  padding: 2px 4px;
-  border-radius: 3px;
-  transition: all 0.3s;
-  user-select: none;
-}
-
-.tree-node-title.class-node {
-  cursor: pointer;
-  font-weight: 500;
-  color: #4ec9b0;
-}
-
-:global(.ant-theme-dark) .tree-node-title.class-node {
-  color: #4ec9b0;
-}
-
-.tree-node-title.class-node:hover {
-  background: rgba(78, 201, 176, 0.2);
-  color: #6ed9c3;
-}
-
-:global(.ant-theme-dark) .tree-node-title.class-node:hover {
-  background: rgba(78, 201, 176, 0.2);
-  color: #6ed9c3;
-}
-
-.tree-node-title.package-node {
-  color: #9cdcfe;
-  font-size: 13px;
-}
-
-:global(.ant-theme-dark) .tree-node-title.package-node {
-  color: #9cdcfe;
-}
-
-/* 树节点包装器 */
-.tree-node-wrapper {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.tree-node-wrapper .open-file-btn {
-  flex-shrink: 0;
-  opacity: 0;
-  transition: opacity 0.2s;
-  color: #858585;
-  padding: 0 4px;
-  height: 20px;
-  min-width: 20px;
-}
-
-.tree-content :deep(.ant-tree-node-content-wrapper:hover) .open-file-btn {
-  opacity: 1;
-}
-
-.tree-node-wrapper .open-file-btn:hover {
-  color: #1890ff;
-  background: rgba(24, 144, 255, 0.1);
-}
-
-/* 图标颜色 */
-.tree-content :deep(.anticon-folder) {
-  color: #dcb67a !important;
-}
-
-.tree-content :deep(.anticon-file-text) {
-  color: #4ec9b0 !important;
-}
-
-/* 滚动条样式 */
-.tree-content::-webkit-scrollbar {
-  width: 10px;
-}
-
-.tree-content::-webkit-scrollbar-track {
-  background: #252526;
-  border-radius: 5px;
-}
-
-:global(.ant-theme-dark) .tree-content::-webkit-scrollbar-track {
-  background: #252526;
-}
-
-.tree-content::-webkit-scrollbar-thumb {
-  background: #424242;
-  border-radius: 5px;
-}
-
-.tree-content::-webkit-scrollbar-thumb:hover {
-  background: #4e4e4e;
-}
+.search-bar, .tree-controls, .class-row, .class-file, .name, .details > div { display: flex; align-items: center; gap: 8px; }
+.search-bar { padding: 12px 14px 10px; }
+.search-bar .ant-input-affix-wrapper { flex: 1; min-width: 0; }
+.search-bar .anticon { color: var(--ws-muted); }
+.search-help { display: grid; grid-template-columns: auto auto; gap: 6px 14px; font-size: 13px; }
+.search-help code { color: #4897f7; }
+.tree-controls { padding: 0 14px 10px; flex-wrap: wrap; border-bottom: 1px solid var(--ws-line); }
+.tree-controls .ant-checkbox-wrapper, .count, .hint { color: var(--ws-muted); font-size: 12px; }
+.count { margin-right: auto; }
+.tree-content { min-height: 0; flex: 1; overflow: auto; outline: none; padding: 6px; }
+.tree-content:focus-visible { box-shadow: inset 0 0 0 1px var(--ws-accent); }
+.empty { height: 100%; display: flex; align-items: center; justify-content: center; flex-direction: column; }
+.class-row { border-radius: 5px; cursor: pointer; padding-right: 6px; user-select: none; }
+.class-row:hover { background: var(--ws-raised); }
+.class-row[aria-selected="true"] { background: var(--ws-selected); box-shadow: inset 2px 0 var(--ws-primary); }
+.arrow { font-size: 10px; color: var(--ws-muted); }
+.arrow.down { transform: rotate(90deg); }
+.folder { color: var(--ws-warn); }
+.class-file { min-width: 0; flex: 1; height: 100%; }
+.language { color: var(--ws-good); background: color-mix(in srgb, currentColor 12%, transparent); border-radius: 4px;
+  width: 18px; line-height: 18px; flex-shrink: 0; text-align: center; font-family: var(--ws-mono); font-weight: 600; }
+.language.kotlin { color: #ad8aff; }
+.is-light .language.kotlin { color: #7856c3; }
+.class-text { flex: 1; min-width: 0; }
+.name { gap: 0; color: var(--ws-title); font-weight: 500; }
+.name .trail { max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ws-muted); font-weight: 400; }
+.name .hit { font-weight: bold; color: var(--ws-accent); background-color: color-mix(in srgb, var(--ws-accent) 13%, transparent); }
+.duplicate, .location, .details > span { font-size: 12px; color: var(--ws-muted); }
+.duplicate { margin-left: 10px; max-width: 45%; }
+.location { margin-top: 2px; }
+.inline-actions { display: none; gap: 2px; }
+.class-row:hover .inline-actions, .class-row[aria-selected="true"] .inline-actions { display: flex; }
+.details { border-top: 1px solid var(--ws-line); padding: 10px 12px; }
+.details > span { display: block; margin-bottom: 8px; user-select: text; font-family: var(--ws-mono); }
+.details > div { gap: 4px; flex-wrap: wrap; }
+.details .ant-btn { font-size: 12px; }
 </style>

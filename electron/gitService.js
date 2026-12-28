@@ -77,7 +77,7 @@ export function parseGitStatusPorcelain(output) {
   return changes;
 }
 
-async function runGit(projectPath, args, options = {}) {
+export async function runGit(projectPath, args, options = {}) {
   return execFileAsync('git', args, {
     cwd: projectPath,
     encoding: 'utf8',
@@ -96,7 +96,7 @@ export async function readGitHead(projectPath) {
   return `游离 HEAD (${commit.trim()})`;
 }
 
-async function refreshRemoteBranches(projectPath) {
+export async function refreshRemoteBranches(projectPath) {
   const { stdout } = await runGit(projectPath, ['remote']);
   const failures = [];
   for (const remote of stdout.trim().split(/\r?\n/).filter(Boolean)) {

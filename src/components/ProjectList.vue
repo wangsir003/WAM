@@ -1,632 +1,543 @@
 <template>
-  <div class="project-list-container">
-    <!-- 项目类型 Tab -->
-    <div v-if="!collapsed" class="project-type-tabs">
-      <a-tabs
-        v-model:activeKey="activeTypeTab"
-        size="small"
-        @change="handleTabChange"
-        class="custom-tabs"
-      >
-        <a-tab-pane key="android" :tab="getTabLabel('android')">
-        </a-tab-pane>
-        <a-tab-pane key="web" :tab="getTabLabel('web')">
-        </a-tab-pane>
-        <a-tab-pane key="backend" :tab="getTabLabel('backend')">
-        </a-tab-pane>
-        <a-tab-pane key="other" :tab="getTabLabel('other')">
-        </a-tab-pane>
-      </a-tabs>
+  <nav class="project-list-container" :class="{ compact: collapsed }" aria-label="项目导航">
+    <div class="navigation-tools">
+      <button v-show="collapsed" class="icon-btn" title="搜索项目 (Ctrl+P)" aria-label="搜索项目" @click="focusSearch">
+        <SearchOutlined />
+      </button>
+      <a-input v-show="!collapsed" ref="searchInput" class="project-search" v-model:value="query" allow-clear
+        aria-label="搜索项目" placeholder="项目、包名或路径" @keydown="navigateResults">
+        <template #prefix><SearchOutlined /></template>
+        <template #suffix><kbd v-if="!query">Ctrl P</kbd></template>
+      </a-input>
+      <a-dropdown :trigger="['click']" placement="bottomRight">
+        <button v-show="!collapsed" class="icon-btn filter-btn" :aria-pressed="filter !== 'all'" title="筛选项目类型" aria-label="筛选项目类型">
+          <FilterOutlined />
+        </button>
+        <template #overlay>
+          <a-menu :selected-keys="[filter]" @click="setFilter($event.key)">
+            <a-menu-item v-for="key in filters" :key="key">
+              <component :is="icons[key]" /> {{ labels[key] }}（{{ counts[key] }}）
+            </a-menu-item>
+          </a-menu>
+        </template>
+      </a-dropdown>
+      <button v-show="!collapsed" class="icon-btn" :disabled="!store.selectedProject" title="定位当前项目" aria-label="定位当前项目"
+        @click="revealProject"><AimOutlined /></button>
     </div>
 
-    <div class="project-list" :class="{ 'collapsed-mode': collapsed }">
-    <draggable
-      v-if="projectStore.filteredProjects.length > 0"
-      v-model="localFilteredProjects"
-      item-key="id"
-      :animation="200"
-      handle=".drag-handle"
-      @end="onDragEnd"
-      class="draggable-list"
-    >
-      <template #item="{ element: item }">
-        <div
-          :class="['project-item', { active: item.id === projectStore.selectedProjectId }]"
-          @click="selectProject(item.id)"
-          @contextmenu.prevent="(e) => showContextMenu(e, item)"
-        >
-          <div v-if="!collapsed" class="project-info">
-            <div class="project-name">
-              <img v-if="item.appIcon" :src="item.appIcon" class="app-icon" />
-              <component
-                v-else
-                :is="getProjectTypeIcon(item.type)"
-                :class="['project-icon-default', `type-${item.type}`]"
-              />
-              <div class="name-wrapper">
-                <div class="custom-name">{{ item.appName || item.customName }}</div>
-                <div v-if="item.appName && item.name !== item.appName" class="app-name-subtitle">
-                  {{ item.name }}
-                </div>
-              </div>
-              <span class="drag-handle" title="拖动排序">
-                <DragOutlined />
-              </span>
-            </div>
-            <div class="project-meta">
-              <a-tag v-if="item.gitBranch" size="small" color="blue">
-                <BranchesOutlined />
-                {{ item.gitBranch }}
-              </a-tag>
-              <div v-if="item.packageName" class="package-name">
-                {{ item.packageName }}
-              </div>
-            </div>
-          </div>
-          <a-tooltip v-else :title="`${item.appName || item.customName}${item.name !== (item.appName || item.customName) ? '\n' + item.name : ''}${item.packageName ? '\n' + item.packageName : ''}`" placement="right">
-            <div class="project-collapsed">
-              <div class="project-icon">
-                <img v-if="item.appIcon" :src="item.appIcon" class="app-icon-small" />
-                <component
-                  v-else
-                  :is="getProjectTypeIcon(item.type)"
-                />
-              </div>
-              <div class="project-folder-name">
-                {{ item.appName || item.name }}
-              </div>
-            </div>
-          </a-tooltip>
+    <div v-if="!collapsed && filter !== 'all'" class="filter-label">
+      <button @click="setFilter('all')" title="清除类型筛选">{{ labels[filter] }} <CloseOutlined /></button>
+    </div>
+    <div class="project-list" ref="scrollArea">
+      <!-- 切换侧栏宽度时复用整组，避免让拖拽组件重新渲染每个项目。 -->
+      <section v-for="group in groups" :key="group.key" class="project-group"
+        v-memo="[group, folded.has(group.key), searching, store.selectedProjectId, menuId, cursor]">
+        <button v-if="!searching" class="group-header"
+          :aria-expanded="!folded.has(group.key)" @click="toggleGroup(group.key, $event.currentTarget)">
+          <RightOutlined class="group-arrow" />
+          <StarFilled v-if="group.key === 'favorite'" class="gold" />
+          {{ group.title }} <span class="group-count">{{ group.items.length }}</span>
+        </button>
+        <div v-else-if="searching" class="search-result-info" role="status">
+          <span>{{ group.items.length }} 个结果</span><span>↑ ↓ 选择 · 回车打开</span>
         </div>
-      </template>
-    </draggable>
+        <draggable
+          :model-value="group.items" :disabled="!canDrag(group)" :animation="140" item-key="id"
+          handle=".project-list-container:not(.compact) .drag-handle" class="draggable-list" @update:modelValue="saveOrder(group, $event)">
+          <template #item="{ element: item, index }">
+            <div class="project-item" :class="{ active: item.id === store.selectedProjectId, highlighted: searching && index === cursor,
+              'menu-open': menuId === item.id, sortable: canDrag(group) }"
+              @contextmenu.prevent="menuId = item.id" @keydown.esc="menuId = null">
+              <button class="project-target" :aria-current="item.id === store.selectedProjectId ? 'true' : undefined"
+                :title="projectTooltip(item)" @click="selectProject(item)">
+                <span class="project-art" :class="['type-' + projectCategory(item), { 'drag-handle': canDrag(group) }]">
+                  <img v-if="item.appIcon" :src="item.appIcon" alt="" draggable="false" />
+                  <component v-else :is="icons[projectCategory(item)]" />
+                  <HolderOutlined v-if="canDrag(group)" class="grip" title="拖动图标调整组内顺序" />
+                </span>
+                <span class="project-info">
+                  <span class="project-name">{{ projectTitle(item) }}</span>
+                  <span v-if="item.gitBranch" class="branch-line">
+                    <BranchesOutlined /><span>{{ item.gitBranch }}</span>
+                  </span>
+                  <span class="project-meta">{{ subtitle(item) }}</span>
+                </span>
+              </button>
+              <div class="item-actions">
+                <button class="icon-btn favorite" :class="{ gold: item.favorite }"
+                  :aria-label="item.favorite ? '取消收藏' : '收藏项目'" :title="item.favorite ? '取消收藏' : '收藏项目'"
+                  @click="toggleFavorite(item)">
+                  <StarFilled v-if="item.favorite" /><StarOutlined v-else />
+                </button>
+                <a-dropdown :trigger="['click']" placement="bottomRight" :open="menuId === item.id"
+                  @openChange="changeMenu(item, $event)">
+                  <button class="icon-btn project-menu" title="项目操作" :aria-label="projectTitle(item) + ' 项目操作'">
+                    <MoreOutlined />
+                  </button>
+                  <template #overlay>
+                    <a-menu @click="handleAction(item, $event.key)">
+                      <a-menu-item key="favorite"><StarOutlined /> {{ item.favorite ? '取消收藏' : '收藏项目' }}</a-menu-item>
+                      <a-menu-item key="refresh"><ReloadOutlined /> 刷新项目信息</a-menu-item>
+                      <a-menu-item key="rename"><EditOutlined /> 重命名</a-menu-item>
+                      <a-menu-item key="open"><FolderOpenOutlined /> 打开所在文件夹</a-menu-item>
+                      <a-menu-item key="path"><CopyOutlined /> 复制完整路径</a-menu-item>
+                      <a-menu-item v-if="item.packageName" key="package"><CopyOutlined /> 复制包名</a-menu-item>
+                      <a-menu-divider />
+                      <a-menu-item key="remove" danger><DeleteOutlined /> 从列表移除</a-menu-item>
+                    </a-menu>
+                  </template>
+                </a-dropdown>
+              </div>
+            </div>
+          </template>
+        </draggable>
+      </section>
 
-    <a-empty
-      v-else
-      :description="getEmptyDescription()"
-      :image="Empty.PRESENTED_IMAGE_SIMPLE"
-      class="empty-list"
-    />
-
-    <!-- 右键菜单 -->
-    <a-dropdown
-      v-model:open="contextMenuVisible"
-      :trigger="['contextmenu']"
-      :overlay-style="{ position: 'fixed', left: contextMenuX + 'px', top: contextMenuY + 'px' }"
-    >
-      <div style="position: fixed; left: 0; top: 0; width: 0; height: 0;" />
-      <template #overlay>
-        <a-menu @click="handleContextMenuClick">
-          <a-menu-item key="refresh">
-            <ReloadOutlined /> 刷新项目信息
-          </a-menu-item>
-          <a-menu-item key="rename">
-            <EditOutlined /> 重命名
-          </a-menu-item>
-          <a-menu-item key="open">
-            <FolderOpenOutlined /> 打开所在文件夹
-          </a-menu-item>
-          <a-menu-divider />
-          <a-menu-item key="delete" danger>
-            <DeleteOutlined /> 删除项目
-          </a-menu-item>
-        </a-menu>
-      </template>
-    </a-dropdown>
+      <div v-if="!groups.length" class="empty-list">
+        <FolderOpenOutlined />
+        <template v-if="!collapsed">
+          <span>{{ !store.projects.length ? '从上方添加项目或 APK' : searching ? '没有找到匹配项目' : '该分类下暂无项目' }}</span>
+          <button v-if="searching || filter !== 'all'" @click="setFilter('all')">查看全部项目</button>
+        </template>
+      </div>
     </div>
 
-    <!-- 重命名对话框 -->
-    <a-modal
-      v-model:open="renameModalVisible"
-      title="重命名项目"
-      @ok="handleRename"
-    >
-      <a-input
-        v-model:value="newProjectName"
-        placeholder="请输入新的项目名称"
-        @pressEnter="handleRename"
-      />
+    <a-modal :open="!!renaming" title="重命名项目" ok-text="保存" cancel-text="取消" :width="400"
+      @cancel="renaming = null" @ok="renameProject">
+      <a-input v-model:value="newName" aria-label="项目名称" placeholder="请输入项目显示名称"
+        :maxlength="100" @pressEnter="renameProject" />
     </a-modal>
-  </div>
+  </nav>
 </template>
 
 <script setup>
-import { ref, computed, h, watch } from 'vue';
-import { message, Modal, Empty } from 'ant-design-vue';
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
+import { message, Modal } from 'ant-design-vue';
 import {
-  FolderOutlined,
-  FileOutlined,
-  BranchesOutlined,
-  EditOutlined,
-  FolderOpenOutlined,
-  DeleteOutlined,
-  ReloadOutlined,
-  DragOutlined,
-  AndroidOutlined,
-  GlobalOutlined,
-  ApiOutlined,
-  FileZipOutlined
+  FolderOutlined, BranchesOutlined, EditOutlined, FolderOpenOutlined, DeleteOutlined, ReloadOutlined,
+  HolderOutlined, AndroidFilled, GlobalOutlined, ApiOutlined, FileZipOutlined, StarOutlined, StarFilled,
+  MoreOutlined, SearchOutlined, AimOutlined, FilterOutlined, CopyOutlined, RightOutlined, AppstoreOutlined, CloseOutlined
 } from '@ant-design/icons-vue';
-import { useProjectStore } from '@/stores/project';
 import draggable from 'vuedraggable';
-import { ProjectType, ProjectTypeConfig } from '@/utils/projectTypeDetector.js';
+import { useProjectStore } from '@/stores/project';
+import { ProjectTypeConfig } from '@/utils/projectTypeDetector';
+import { categories, projectCategory, projectTitle, projectGroups, reorderProjectGroup } from '@/utils/projectNavigation';
 
-defineProps({
-  collapsed: Boolean
+const props = defineProps({ collapsed: Boolean, hidden: Boolean });
+const emit = defineEmits(['expand', 'select']);
+const store = useProjectStore();
+const filters = ['all', 'favorite', ...categories];
+const icons = {
+  all: AppstoreOutlined, favorite: StarOutlined, android: AndroidFilled, web: GlobalOutlined,
+  backend: ApiOutlined, apk: FileZipOutlined, other: FolderOutlined
+};
+const labels = {
+  all: '全部项目', favorite: '收藏',
+  ...Object.fromEntries(categories.map(type => [type, ProjectTypeConfig[type].label]))
+};
+const counts = computed(() => {
+  const totals = Object.fromEntries(filters.map(key => [key, 0]));
+  for (const project of store.projects) {
+    totals[projectCategory(project)]++;
+    totals.all++;
+    if (project.favorite) totals.favorite++;
+  }
+  return totals;
 });
 
-const projectStore = useProjectStore();
+const query = ref('');
+const filter = ref('all');
+const searchInput = ref(null);
+const scrollArea = ref(null);
+const cursor = ref(0);
+const menuId = ref(null);
+const folded = ref(new Set());
+const searching = computed(() => !!query.value.trim() && !props.collapsed);
+const allGroups = computed(() => projectGroups(store.projects));
+const groups = computed(() => props.collapsed || (filter.value === 'all' && !searching.value)
+  ? allGroups.value : projectGroups(store.projects, filter.value, query.value));
+const renaming = ref(null);
+const newName = ref('');
 
-// 本地项目列表，用于拖动
-const localFilteredProjects = ref([]);
-
-// 监听 filteredProjects 变化，同步到本地
-const updateLocalProjects = () => {
-  localFilteredProjects.value = [...projectStore.filteredProjects];
-};
-
-// 初始化
-updateLocalProjects();
-
-// 监听 store 变化
-watch(() => projectStore.filteredProjects, updateLocalProjects, { deep: true });
-
-// Tab 相关
-const activeTypeTab = ref('android');  // 默认选中 Android
-
-// 右键菜单相关
-const contextMenuVisible = ref(false);
-const contextMenuX = ref(0);
-const contextMenuY = ref(0);
-const selectedContextProject = ref(null);
-
-// 重命名相关
-const renameModalVisible = ref(false);
-const newProjectName = ref('');
-
-// Tab 切换处理
-function handleTabChange(key) {
-  projectStore.setProjectTypeFilter(key);
+function canDrag(group) {
+  return !searching.value && group.items.length > 1;
 }
 
-// 获取 Tab 标签（带数量）
-function getTabLabel(type) {
-  const stats = projectStore.projectTypeStats;
-  const count = stats[type] || 0;
-
-  const labels = {
-    android: 'Android',
-    web: 'Web',
-    backend: '后端',
-    other: '其他'
-  };
-
-  return `${labels[type]} (${count})`;
+function saveOrder(group, ordered) {
+  if (props.collapsed || !canDrag(group)) return;
+  const updated = reorderProjectGroup(store.projects, group.items, ordered);
+  if (updated) store.saveProjectOrder(updated);
 }
 
-// 获取项目类型图标
-function getProjectTypeIcon(type) {
-  const iconMap = {
-    [ProjectType.ANDROID]: AndroidOutlined,
-    [ProjectType.WEB]: GlobalOutlined,
-    [ProjectType.BACKEND]: ApiOutlined,
-    [ProjectType.APK]: FileZipOutlined,
-    [ProjectType.OTHER]: FolderOutlined
-  };
-  return iconMap[type] || FolderOutlined;
+function projectTooltip(project) {
+  return [...new Set([projectTitle(project), project.appName, project.name,
+    project.packageName, project.gitBranch, project.path].filter(Boolean))].join('\n');
 }
 
-// 获取项目类型颜色
-function getProjectTypeColor(type) {
-  return ProjectTypeConfig[type]?.color || '#95A5A6';
+function subtitle(item) {
+  if (searching.value && /[\\/]/.test(query.value)) return item.path;
+  if (item.packageName) return item.packageName;
+  if (item.name !== projectTitle(item)) return item.name;
+  return item.path;
 }
 
-// 获取项目类型标签
-function getProjectTypeLabel(type) {
-  return ProjectTypeConfig[type]?.label || '其他';
+async function toggleGroup(key, header) {
+  if (folded.value.delete(key)) return;
+  folded.value.add(key);
+  // 收起长列表后，吸顶标题会回到分组起点，保持它仍可点击。
+  await nextTick();
+  header.scrollIntoView({ block: 'nearest' });
 }
 
-// 获取空状态描述
-function getEmptyDescription() {
-  const typeLabels = {
-    android: '暂无 Android 项目',
-    web: '暂无 Web 项目',
-    backend: '暂无后端项目',
-    other: '暂无其他类型项目'
-  };
-  return typeLabels[activeTypeTab.value] || '暂无项目';
+function setFilter(key) {
+  filter.value = key;
+  query.value = '';
+  folded.value.delete(key);
+  if (categories.includes(key)) store.setProjectTypeFilter(key);
 }
 
-function selectProject(projectId) {
-  projectStore.selectProject(projectId);
+function toggleFavorite(project) {
+  store.updateProject(project.id, { favorite: !project.favorite });
+  folded.value.delete(project.favorite ? 'favorite' : projectCategory(project));
 }
 
-function showContextMenu(e, project) {
-  e.preventDefault();
-
-  // 获取视口尺寸
-  const viewportWidth = window.innerWidth;
-  const viewportHeight = window.innerHeight;
-  const menuWidth = 200; // 预估菜单宽度
-  const menuHeight = 180; // 预估菜单高度
-
-  // 计算菜单位置，确保不超出视口
-  let x = e.clientX;
-  let y = e.clientY;
-
-  // 如果菜单会超出右边界，向左调整
-  if (x + menuWidth > viewportWidth) {
-    x = viewportWidth - menuWidth - 10;
-  }
-
-  // 如果菜单会超出底部边界，向上调整
-  if (y + menuHeight > viewportHeight) {
-    y = viewportHeight - menuHeight - 10;
-  }
-
-  contextMenuX.value = x;
-  contextMenuY.value = y;
-  selectedContextProject.value = project;
-  contextMenuVisible.value = true;
+function scrollTo(selector) {
+  nextTick(() => scrollArea.value?.querySelector(selector)?.scrollIntoView({ block: 'nearest' }));
 }
 
-function handleContextMenuClick({ key }) {
-  const project = selectedContextProject.value;
+function revealProject() {
+  const project = store.selectedProject;
   if (!project) return;
+  setFilter('all');
+  folded.value.delete(project.favorite ? 'favorite' : projectCategory(project));
+  scrollTo('.project-item.active');
+}
+defineExpose({ revealProject });
 
-  switch (key) {
-    case 'refresh':
-      refreshProjectInfo(project);
-      break;
-    case 'rename':
-      newProjectName.value = project.customName;
-      renameModalVisible.value = true;
-      break;
-    case 'open':
-      window.electronAPI.openFolder(project.path);
-      break;
-    case 'delete':
-      Modal.confirm({
-        title: '确认删除',
-        content: `确定要删除项目 "${project.customName}" 吗？`,
-        okText: '删除',
-        okType: 'danger',
-        cancelText: '取消',
-        onOk: () => {
-          projectStore.removeProject(project.id);
-          message.success('项目已删除');
-        }
-      });
-      break;
-  }
-
-  contextMenuVisible.value = false;
+function selectProject(project) {
+  store.selectProject(project.id);
+  emit('select');
+  if (searching.value) revealProject();
 }
 
-async function refreshProjectInfo(project) {
-  try {
-    message.loading({ content: '正在刷新项目信息...', key: 'refresh' });
-
-    // 重新解析项目信息
-    const projectInfo = await window.electronAPI.parseProjectInfo(project.path);
-
-    // 更新项目信息
-    projectStore.updateProject(project.id, {
-      packageName: projectInfo.packageName,
-      appName: projectInfo.appName,
-      appIcon: projectInfo.appIcon,
-      gitBranch: projectInfo.gitBranch,
-      gitRemote: projectInfo.gitRemote
-    });
-
-    message.success({ content: '项目信息已刷新', key: 'refresh' });
-  } catch (error) {
-    message.error({ content: '刷新失败: ' + error.message, key: 'refresh' });
-  }
-}
-
-function handleRename() {
-  if (!newProjectName.value.trim()) {
-    message.warning('项目名称不能为空');
+function navigateResults(event) {
+  if (event.isComposing) return;
+  if (event.key === 'Escape') {
+    query.value = '';
     return;
   }
-
-  projectStore.updateProject(selectedContextProject.value.id, {
-    customName: newProjectName.value.trim()
-  });
-
-  renameModalVisible.value = false;
-  message.success('重命名成功');
-}
-
-// 获取项目名称缩写（用于收起状态）
-function getShortName(name) {
-  if (!name) return '?';
-
-  // 如果是英文，取首字母大写
-  if (/^[a-zA-Z]/.test(name)) {
-    const words = name.split(/[-_\s]+/).filter(w => w.length > 0);
-    if (words.length >= 2) {
-      return (words[0][0] + words[1][0]).toUpperCase();
-    }
-    return name.substring(0, 2).toUpperCase();
+  if (!searching.value || !groups.value.length) return;
+  const results = groups.value[0].items;
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    if (results[cursor.value]) selectProject(results[cursor.value]);
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    cursor.value = (cursor.value + (event.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length;
+    scrollTo('.project-item.highlighted');
   }
-
-  // 如果是中文或其他，取前2个字符
-  return name.substring(0, 2);
 }
 
-// 拖拽结束处理
-function onDragEnd() {
-  // 保存新的排序，传入当前排序后的项目列表
-  projectStore.saveProjectOrder(localFilteredProjects.value);
-  message.success('项目顺序已更新');
+async function focusSearch() {
+  emit('expand');
+  await nextTick();
+  searchInput.value?.focus({ cursor: 'all' });
 }
+
+function handleShortcut(event) {
+  if (props.hidden || event.defaultPrevented || !event.ctrlKey || event.altKey || event.shiftKey ||
+      event.key.toLowerCase() !== 'p' || event.target?.closest?.('.project-terminal, .ant-modal, .ant-drawer')) return;
+  event.preventDefault();
+  focusSearch();
+}
+
+watch([query, filter], () => {
+  cursor.value = 0;
+  if (scrollArea.value) scrollArea.value.scrollTop = 0;
+});
+
+watch(() => props.collapsed, () => {
+  menuId.value = null;
+  scrollTo('.project-item.active');
+});
+
+function changeMenu(item, open) {
+  if (open) menuId.value = item.id;
+  else if (menuId.value === item.id) menuId.value = null;
+}
+
+async function handleAction(item, key) {
+  menuId.value = null;
+  try {
+    if (key === 'favorite') toggleFavorite(item);
+    if (key === 'refresh') await refreshProject(item);
+    if (key === 'rename') {
+      newName.value = projectTitle(item);
+      renaming.value = item;
+    }
+    if (key === 'open') {
+      if (projectCategory(item) === 'apk') await window.electronAPI.showApkInFolder(item.path);
+      else await window.electronAPI.openFolder(item.path);
+    }
+    if (key === 'package' || key === 'path') {
+      await navigator.clipboard.writeText(key === 'package' ? item.packageName : item.path);
+      message.success(key === 'package' ? '已复制包名' : '已复制项目路径');
+    }
+    if (key === 'remove') {
+      Modal.confirm({
+        title: '从项目列表移除？',
+        content: `将移除“${projectTitle(item)}”及其设备勾选记录，磁盘上的文件会保留。`,
+        okText: '移除', okType: 'danger', cancelText: '取消',
+        onOk: () => store.removeProject(item.id)
+      });
+    }
+  } catch (error) {
+    message.error('操作失败：' + error.message);
+  }
+}
+
+function renameProject() {
+  if (!renaming.value) return;
+  if (!newName.value.trim()) return message.warning('项目名称不能为空');
+  store.updateProject(renaming.value.id, { customName: newName.value.trim() });
+  renaming.value = null;
+}
+
+async function refreshProject(item) {
+  const hide = message.loading('正在刷新项目信息…', 0);
+  const branch = item.gitBranch;
+  try {
+    const info = await window.electronAPI.parseProjectInfo(item.path);
+    if (!store.projects.includes(item)) return;
+    const updates = {};
+    for (const key of ['packageName', 'appName', 'appIcon', 'gitRemote', 'type']) {
+      if (info[key]) updates[key] = info[key];
+    }
+    if (item.gitBranch === branch && info.gitBranch) updates.gitBranch = info.gitBranch;
+    store.updateProject(item.id, updates);
+    message.success('项目信息已刷新');
+  } finally {
+    hide();
+  }
+}
+
+// 应用内切换分支由 Git 面板更新。外部 IDE 切换后，回到 WAM 时只核对当前项目。
+let branchRequest = 0;
+async function syncBranch() {
+  const request = ++branchRequest;
+  const project = store.selectedProject;
+  if (!project || projectCategory(project) === 'apk' || !project.gitBranch || !window.electronAPI?.getGitBranches) return;
+  const branch = project.gitBranch;
+  try {
+    const result = await window.electronAPI.getGitBranches(project.path);
+    if (request !== branchRequest || project !== store.selectedProject || project.gitBranch !== branch) return;
+    if (result.success && result.currentBranch && result.currentBranch !== branch) {
+      store.updateProject(project.id, { gitBranch: result.currentBranch });
+    }
+  } catch {
+    // 临时不可访问时保留已有信息，可从项目菜单手动刷新。
+  }
+}
+
+watch(() => store.selectedProjectId, syncBranch);
+onMounted(() => {
+  window.addEventListener('keydown', handleShortcut);
+  window.addEventListener('focus', syncBranch);
+});
+onBeforeUnmount(() => {
+  branchRequest++;
+  window.removeEventListener('keydown', handleShortcut);
+  window.removeEventListener('focus', syncBranch);
+});
 </script>
 
 <style scoped>
 .project-list-container {
   display: flex;
   flex-direction: column;
-  /* The sidebar also contains its header and add-project button. Let the list
-     consume only the remaining height so its scroll area is never clipped. */
-  flex: 1 1 auto;
   min-height: 0;
-  height: auto;
-  overflow: hidden;
+  flex: 1;
+  color: var(--nav-body);
 }
-
-.project-type-tabs {
-  padding: 8px 12px 0 12px;
-  background: #141414;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+button {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  border-radius: 6px;
 }
-
-.project-type-tabs :deep(.ant-tabs-nav) {
-  margin-bottom: 0;
+button:focus-visible { outline: 2px solid var(--nav-accent); outline-offset: -2px; }
+.navigation-tools { display: flex; align-items: center; gap: 5px; padding: 0 12px 12px; }
+.project-search {
+  min-width: 0;
+  height: 32px;
+  background: var(--nav-field);
+  border: 1px solid var(--nav-line);
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 13px;
+  color: var(--nav-muted);
 }
-
-.project-type-tabs :deep(.ant-tabs-tab) {
-  color: rgba(255, 255, 255, 0.65);
-  font-size: 12px;
-  padding: 6px 8px;
+.project-search:focus-within, .project-search:hover { border-color: var(--nav-accent); }
+.project-search :deep(input.ant-input) { background: transparent; color: var(--nav-title); font-size: 13px; }
+.project-search :deep(input.ant-input::placeholder) { color: var(--nav-muted); }
+.project-search :deep(.ant-input-prefix) { margin-right: 7px; }
+kbd { color: var(--nav-muted); font: 11px 'Segoe UI', sans-serif; white-space: nowrap; }
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  font-size: 15px;
+  color: var(--nav-muted);
 }
-
-.project-type-tabs :deep(.ant-tabs-tab:hover) {
-  color: rgba(255, 255, 255, 0.85);
-}
-
-.project-type-tabs :deep(.ant-tabs-tab-active) {
-  color: #1890ff;
-}
-
-.project-type-tabs :deep(.ant-tabs-ink-bar) {
-  background: #1890ff;
-}
-
+.icon-btn:disabled { opacity: .42; cursor: default; }
+.icon-btn:not(:disabled):hover, .group-header:hover { color: var(--nav-title); background: var(--nav-hover); }
+.icon-btn[aria-pressed=true], .filter-label button { color: var(--nav-accent); background: var(--nav-selected); }
+.filter-label { padding: 0 12px 10px; }
+.filter-label button { font-size: 12px; padding: 3px 8px; }
+.filter-label .anticon { margin-left: 4px; font-size: 10px; }
 .project-list {
+  --group-header-height: 32px;
+  user-select: none;
   flex: 1;
   min-height: 0;
+  padding: 8px 8px 18px;
   overflow-y: auto;
-  padding: 4px 0 16px;
+  overflow-x: hidden;
+  border-top: 1px solid var(--nav-line);
 }
-
-.draggable-list {
-  width: 100%;
+.project-list-container:not(.compact) .project-list:has(.group-header) { padding-top: 0; }
+.project-list-container:not(.compact) .project-list:has(.group-header) .project-item { scroll-margin-top: calc(var(--group-header-height) + 3px); }
+.project-list::-webkit-scrollbar { width: 6px; }
+.project-list::-webkit-scrollbar-thumb { background: #74839b60; border-radius: 4px; }
+.project-group:not(:last-child) { padding-bottom: 7px; }
+.group-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: var(--group-header-height);
+  background: var(--nav-panel);
+  border-radius: 0;
+  box-shadow: 0 1px var(--nav-line);
 }
-
-.project-item {
-  padding: 12px 16px;
-  cursor: pointer;
-  transition: all 0.3s;
-  border-left: 3px solid transparent;
-  list-style: none;
-  background: #141414;
-  margin-bottom: 4px;
-  border-radius: 4px;
-}
-
-/* 收起状态下减少左右 padding */
-.project-item:has(.project-collapsed) {
-  padding: 10px 6px;
-}
-
-.project-item:hover {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.project-item.active {
-  background: rgba(24, 144, 255, 0.15);
-  border-left-color: #1890ff;
-}
-
-/* 拖拽手柄 - 放在右侧 */
-.drag-handle {
-  cursor: grab;
-  color: rgba(255, 255, 255, 0.3);
-  margin-left: auto;
-  padding: 4px 8px;
-  font-size: 16px;
-  transition: color 0.3s;
-  flex-shrink: 0;
-}
-
-.drag-handle:hover {
-  color: rgba(255, 255, 255, 0.6);
-}
-
-.drag-handle:active {
-  cursor: grabbing;
-}
-
-/* 拖拽时的样式 */
-.sortable-ghost {
-  opacity: 0.5;
-  background: rgba(24, 144, 255, 0.2);
-}
-
-.sortable-drag {
-  opacity: 0.8;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-}
-
-/* 项目类型图标颜色 */
-.project-icon-default.type-android {
-  color: #3DDC84;
-}
-
-.project-icon-default.type-web {
-  color: #61DAFB;
-}
-
-.project-icon-default.type-backend {
-  color: #FF6B6B;
-}
-
-.project-icon-default.type-apk {
-  color: #F39C12;
-}
-
-.project-icon-default.type-other {
-  color: #95A5A6;
-}
-
-/* 类型标签 */
-.type-tag {
-  font-size: 10px;
-  padding: 0 4px;
-  margin-left: 4px;
-  border-radius: 2px;
-}
-
-.project-info {
-  width: 100%;
-}
-
-.project-name {
-  color: #fff;
-  font-weight: 500;
-  margin-bottom: 8px;
+.group-header, .search-result-info {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 8px;
+  margin-bottom: 3px;
+  color: var(--nav-body);
+  font-size: 13px;
+  font-weight: 600;
 }
-
-.name-wrapper {
+.group-count, .search-result-info { color: var(--nav-muted); font-size: 12px; font-weight: 400; }
+.search-result-info { justify-content: space-between; }
+.group-arrow { font-size: 10px; color: var(--nav-muted); transition: transform .16s; }
+.group-header[aria-expanded=true] .group-arrow { transform: rotate(90deg); }
+.project-list-container:not(.compact) .group-header[aria-expanded=false] + .draggable-list { display: none; }
+.project-item {
+  /* 屏外项目只预留行高，侧栏切换时不必重排整张列表。 */
+  content-visibility: auto;
+  contain-intrinsic-block-size: 57px;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
+  position: relative;
+  align-items: center;
+  margin-block: 2px;
+  border-radius: 8px;
+}
+.project-item:has(.branch-line) { contain-intrinsic-block-size: 76px; }
+.compact .project-item { contain-intrinsic-block-size: 60px; }
+.project-item:hover, .project-item.menu-open { background: var(--nav-hover); }
+.project-item.active { background: var(--nav-selected); }
+.project-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 4px;
+  background: var(--nav-accent);
+}
+.project-item.highlighted { outline: 1px solid var(--nav-accent); outline-offset: -1px; }
+.project-target {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+  width: 100%;
   min-width: 0;
+  padding: 9px 12px;
+  text-align: left;
 }
-
-.custom-name {
-  font-size: 14px;
-  font-weight: 500;
-}
-
-.app-name-subtitle {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.55);
-  font-weight: 400;
-}
-
-.app-icon {
+.project-art {
+  display: grid;
+  place-items: center;
+  position: relative;
   width: 32px;
   height: 32px;
-  border-radius: 6px;
-  object-fit: cover;
-  flex-shrink: 0;
+  flex: none;
+  color: var(--nav-accent);
+  font-size: 21px;
 }
-
-.app-icon-small {
-  width: 32px;
-  height: 32px;
-  border-radius: 6px;
-  object-fit: cover;
+.project-art img { width: 32px; height: 32px; object-fit: contain; border-radius: 7px; }
+.project-art.type-android { color: #29b278; }
+.project-art.type-apk { color: var(--nav-gold); }
+.project-art.type-backend { color: #da7e71; }
+.project-list-container:not(.compact) .drag-handle { cursor: grab; }
+.project-list-container:not(.compact) .drag-handle:active { cursor: grabbing; }
+.grip {
+  position: absolute;
+  font-size: 18px;
+  opacity: 0;
+  color: var(--nav-body);
 }
-
-.project-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.package-name {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.65);
+.project-list-container:not(.compact) .drag-handle:hover > :not(.grip) { opacity: 0; }
+.project-list-container:not(.compact) .drag-handle:hover .grip { opacity: 1; }
+.sortable-ghost { opacity: .5; background: var(--nav-selected); }
+.project-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.project-name, .branch-line span:last-child, .project-meta {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.project-icon {
-  font-size: 24px;
-  color: #1890ff;
-  cursor: pointer;
-  transition: all 0.3s;
-}
-
-.project-icon:hover {
-  color: #40a9ff;
-  transform: scale(1.1);
-}
-
-.project-collapsed {
+.project-name { font-size: 14px; font-weight: 500; line-height: 20px; color: var(--nav-title); }
+.active .project-name { font-weight: 600; color: var(--nav-accent); }
+.branch-line, .project-meta { font-size: 12px; line-height: 17px; color: var(--nav-muted); }
+.branch-line { align-items: center; display: flex; gap: 5px; }
+.branch-line .anticon { flex: none; color: var(--nav-accent); }
+.item-actions { position: absolute; right: 5px; top: 6px; display: flex; align-items: center; }
+.item-actions button { width: 23px; height: 24px; opacity: 0; font-size: 14px; }
+.item-actions .project-menu { font-size: 17px; }
+.gold { color: var(--nav-gold); }
+.item-actions .gold { opacity: 1; transform: translateX(23px); }
+.project-item:has(.gold) .project-name { padding-right: 18px; }
+.project-item:is(:hover,:focus-within,.menu-open) .project-name { padding-right: 42px; }
+.project-item:is(:hover,:focus-within,.menu-open) .item-actions button { opacity: 1; transform: none; }
+.item-actions button:hover { color: var(--nav-accent); }
+.empty-list {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  width: 100%;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--nav-muted);
+  padding: 48px 0;
 }
-
-.project-collapsed .project-icon {
-  font-size: 28px;
-  color: #1890ff;
-  cursor: pointer;
-  transition: all 0.3s;
-}
-
-.project-collapsed .project-icon:hover {
-  color: #40a9ff;
-  transform: scale(1.1);
-}
-
-.project-folder-name {
-  font-size: 12px;
-  font-weight: 500;
-  color: rgba(255, 255, 255, 0.85);
-  text-align: center;
-  line-height: 1.3;
-  max-width: 100%;
-  word-break: break-word;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-}
-
-.project-item.active .project-folder-name {
-  color: #1890ff;
-  font-weight: 600;
-}
-
-.empty-list {
-  padding: 40px 20px;
-}
-
-/* 滚动条样式 */
-.project-list::-webkit-scrollbar {
-  width: 6px;
-}
-
-.project-list::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.2);
-  border-radius: 3px;
-}
-
-.project-list::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.3);
-}
+.empty-list .anticon { font-size: 24px; }
+.empty-list button { color: var(--nav-accent); }
+.compact .navigation-tools { justify-content: center; padding: 0 0 8px; }
+.compact .project-list { padding-inline: 5px; }
+.compact .project-group + .project-group { border-top: 1px solid var(--nav-line); padding-top: 7px; }
+.compact .project-target { flex-direction: column; gap: 3px; padding: 8px 3px; text-align: center; }
+.compact .project-art, .compact .project-art img { height: 26px; width: 26px; }
+.compact .project-info { width: 100%; }
+.compact .group-header, .compact .branch-line, .compact .project-meta, .compact .favorite { display: none; }
+.compact .project-name { font-size: 11px; line-height: 15px; padding: 0; }
+.compact .item-actions { right: 0; top: 0; width: 1px; height: 1px; overflow: hidden; }
 </style>

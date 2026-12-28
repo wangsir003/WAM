@@ -7,6 +7,9 @@
         <a-radio-button value="tree"><BranchesOutlined /> Git 树</a-radio-button>
         <a-radio-button value="terminal" :disabled="!project || project.isApkOnly"><CodeOutlined /> Terminal</a-radio-button>
       </a-radio-group>
+      <GitBranchDialog v-if="view !== 'terminal' && project && !project.isApkOnly"
+        :key="project.path" :path="project.path" :info="branchData" :reload="loadBranches" :dirty="gitChanges.length > 0"
+        :disabled="loading || !!historyLoading || committing || pulling || pushing" @changed="branchChanged" />
       <template v-if="view === 'tree'">
         <a-select
           class="branch-filter"
@@ -37,41 +40,10 @@
           :icon="h(ReloadOutlined)" @click="terminal?.start()" />
       </template>
       <a-space v-else wrap class="staging-actions">
-        <!-- 当前分支显示 -->
-        <a-dropdown :trigger="['click']">
-          <a-button size="small" :icon="h(BranchesOutlined)" class="checkout-button" :title="currentBranch">
-            <span class="checkout-name">{{ currentBranch || '未知分支' }}</span>
-            <DownOutlined style="font-size: 10px; margin-left: 4px;" />
-          </a-button>
-          <template #overlay>
-            <a-menu style="max-height: 65vh; overflow-y: auto" @click="handleBranchAction">
-              <a-menu-item-group title="本地分支">
-                <a-menu-item
-                  v-for="branch in localBranches"
-                  :key="`local-${branch}`"
-                  :disabled="branch === currentBranch"
-                >
-                  <CheckOutlined v-if="branch === currentBranch" style="margin-right: 8px; color: #52c41a;" />
-                  <span :style="{ marginLeft: branch === currentBranch ? '0' : '20px' }">{{ branch }}</span>
-                </a-menu-item>
-              </a-menu-item-group>
-              <a-menu-divider v-if="remoteBranches.length > 0" />
-              <a-menu-item-group v-if="remoteBranches.length > 0" title="远程分支">
-                <a-menu-item
-                  v-for="branch in remoteBranches"
-                  :key="`remote-${branch}`"
-                >
-                  {{ branch }}
-                </a-menu-item>
-              </a-menu-item-group>
-            </a-menu>
-          </template>
-        </a-dropdown>
-
-        <a-button size="small" :icon="h(PullRequestOutlined)" @click="pullChanges" :loading="pulling">
+        <a-button size="small" :disabled="!currentBranch || committing || pushing" :icon="h(PullRequestOutlined)" @click="pullChanges" :loading="pulling">
           Pull
         </a-button>
-        <a-button size="small" :icon="h(PushpinOutlined)" @click="showPushDialog" :loading="pushing" :disabled="!hasChanges">
+        <a-button size="small" :icon="h(PushpinOutlined)" @click="showPushDialog" :loading="pushing" :disabled="!currentBranch || !branchData.remotes.length || pulling || committing">
           Push
         </a-button>
         <a-button size="small" :icon="h(ReloadOutlined)" @click="refreshWorkspace" :loading="loading">
@@ -185,14 +157,18 @@
           <a-input :value="currentBranch" disabled />
         </a-form-item>
         <a-form-item label="远程仓库">
-          <a-input :value="remoteUrl" disabled />
+          <a-select v-model:value="pushRemote" @change="targetRemoteBranch = currentBranch">
+            <a-select-option v-for="item in branchData.remotes" :key="item.name" :value="item.name">
+              {{ item.name }} · {{ item.url }}
+            </a-select-option>
+          </a-select>
         </a-form-item>
         <a-form-item label="推送到远程分支">
-          <a-select v-model:value="targetRemoteBranch" placeholder="选择或输入远程分支名">
+          <a-select v-model:value="targetRemoteBranch" show-search placeholder="选择远程分支">
             <a-select-option v-for="branch in remoteBranches" :key="branch" :value="branch">
               {{ branch }}
             </a-select-option>
-            <a-select-option :value="currentBranch">
+            <a-select-option v-if="!remoteBranches.includes(currentBranch)" :value="currentBranch">
               {{ currentBranch }} (新建远程分支)
             </a-select-option>
           </a-select>
@@ -225,11 +201,11 @@ import {
   DiffOutlined,
   CheckOutlined,
   PullRequestOutlined,
-  PushpinOutlined,
-  DownOutlined
+  PushpinOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
 import GitCommitTree from './GitCommitTree.vue';
+import GitBranchDialog from './GitBranchDialog.vue';
 
 const ProjectTerminal = defineAsyncComponent(() => import('./ProjectTerminal.vue'));
 const projectStore = useProjectStore();
@@ -264,10 +240,15 @@ const committing = ref(false);
 const gitChanges = ref([]);
 const stagedFiles = ref(new Set()); // 本地暂存的文件集合
 const commitMessage = ref('');
-const currentBranch = ref('');
-const localBranches = ref([]);
-const remoteBranches = ref([]);
-const remoteUrl = ref('');
+const emptyBranches = { currentBranch: '', localBranches: [], remoteBranches: [], upstream: {}, remotes: [] };
+const branchData = shallowRef(emptyBranches);
+const currentBranch = computed(() => branchData.value.currentBranch);
+const pushRemote = ref('');
+const remoteBranches = computed(() => branchData.value.remoteBranches
+  .filter(name => name.startsWith(pushRemote.value + '/'))
+  .map(name => name.slice(pushRemote.value.length + 1)));
+let branchRequest = 0;
+let statusRequest = 0;
 const pushDialogVisible = ref(false);
 const targetRemoteBranch = ref('');
 const view = ref('staging');
@@ -283,7 +264,6 @@ let historyRequest = 0;
 // 计算属性
 const project = computed(() => projectStore.selectedProject);
 
-const hasChanges = computed(() => gitChanges.value.length > 0);
 
 // 未暂存的更改
 const unstagedChanges = computed(() => {
@@ -330,6 +310,7 @@ async function loadHistory({ refresh = false, more = false, refName = history.va
     if (more) result.commits = previous.commits.concat(result.commits);
     if (!refresh) result.warning = previous.warning;
     history.value = result;
+    if (refresh) loadBranches();
     if (refName && !result.ref) message.info('该分支或标签已删除，已显示全部分支');
     else if (refresh && !result.warning) message.success('Git 树已刷新');
   } catch (error) {
@@ -358,10 +339,10 @@ watch([project, activeView], ([selected, mode], [previous]) => {
     gitChanges.value = [];
     stagedFiles.value.clear();
     commitMessage.value = '';
-    currentBranch.value = '';
-    localBranches.value = [];
-    remoteBranches.value = [];
-    remoteUrl.value = '';
+    branchRequest++;
+    statusRequest++;
+    loading.value = false;
+    branchData.value = emptyBranches;
     pushDialogVisible.value = false;
   }
   if (!selected || selected.isApkOnly || mode === 'staging') expanded.value = false;
@@ -369,122 +350,70 @@ watch([project, activeView], ([selected, mode], [previous]) => {
     view.value = 'staging';
     return;
   }
-  if (mode === 'tree') loadHistory();
+  if (mode === 'tree') {
+    loadHistory();
+    refreshWorkspace();
+  }
   if (mode === 'staging') refreshWorkspace();
 }, { immediate: true });
 
 // 刷新 Git 状态
 async function refreshGitStatus() {
   const selected = project.value;
-  if (!selected) return;
+  if (!selected || selected.isApkOnly) return;
+  const request = ++statusRequest;
   loading.value = true;
   try {
     const result = await window.electronAPI.getGitStatus(selected.path);
-    if (project.value !== selected) return;
+    if (request !== statusRequest) return;
 
     if (result.success) {
       gitChanges.value = (result.changes || []).map(toFileRow);
-      currentBranch.value = result.branch || selected.gitBranch || '';
     } else {
       message.error('获取 Git 状态失败: ' + result.error);
       gitChanges.value = [];
     }
   } catch (error) {
-    if (project.value !== selected) return;
+    if (request !== statusRequest) return;
     message.error('获取 Git 状态失败: ' + error.message);
     gitChanges.value = [];
   } finally {
-    if (project.value === selected) loading.value = false;
+    if (request === statusRequest) loading.value = false;
   }
 }
 
-// 加载分支信息
-async function loadBranches() {
-  if (!project.value) {
-    return;
-  }
-
+async function loadBranches(refresh = false) {
+  const selected = project.value;
+  if (!selected || selected.isApkOnly) return;
+  const request = ++branchRequest;
   try {
-    const selected = project.value;
-    const result = await window.electronAPI.getGitBranches(selected.path);
-    if (project.value !== selected) return;
-
+    const result = await window.electronAPI.getGitBranches(selected.path, { refresh });
+    if (request !== branchRequest) return;
     if (result.success) {
-      localBranches.value = result.localBranches || [];
-      remoteBranches.value = result.remoteBranches || [];
-      remoteUrl.value = result.remoteUrl || project.value.gitRemote || '';
-      currentBranch.value = result.currentBranch || currentBranch.value;
+      branchData.value = { ...emptyBranches, ...result };
+      const branch = currentBranch.value || '游离 HEAD';
+      if (selected.gitBranch !== branch) projectStore.updateProject(selected.id, { gitBranch: branch });
+      if (refresh && view.value === 'tree') loadHistory();
     }
+    return result;
   } catch (error) {
-    console.error('加载分支信息失败:', error);
+    return { success: false, error: error.message };
   }
 }
 
-// 切换分支
-function handleBranchAction({ key }) {
-  const branchName = key.replace(/^(local|remote)-/, '');
-
-  if (key.startsWith('local-')) {
-    switchBranch(branchName);
-  } else if (key.startsWith('remote-')) {
-    checkoutRemoteBranch(branchName);
-  }
+function notifyWorktree(projectPath) {
+  window.dispatchEvent(new CustomEvent('wam:git-worktree-changed', { detail: { projectPath } }));
 }
 
-// 切换到本地分支
-async function switchBranch(branchName) {
-  const targetProject = project.value;
-  if (!targetProject || branchName === currentBranch.value) {
-    return;
+function branchChanged(result) {
+  const selected = project.value;
+  projectStore.updateProject(selected.id, { gitBranch: result.currentBranch || '游离 HEAD' });
+  if (result.switched) {
+    stagedFiles.value.clear();
+    notifyWorktree(selected.path);
   }
-
-  loading.value = true;
-  try {
-    const result = await window.electronAPI.gitCheckoutBranch(targetProject.path, branchName);
-
-    if (result.success) {
-      message.success(`已切换到分支: ${branchName}`);
-      projectStore.updateProject(targetProject.id, { gitBranch: branchName });
-      if (project.value?.id !== targetProject.id) return;
-      currentBranch.value = branchName;
-      await refreshGitStatus();
-    } else {
-      message.error('切换分支失败: ' + result.error);
-    }
-  } catch (error) {
-    message.error('切换分支失败: ' + error.message);
-  } finally {
-    loading.value = false;
-  }
-}
-
-// 检出远程分支
-async function checkoutRemoteBranch(branchName) {
-  const targetProject = project.value;
-  if (!targetProject) {
-    return;
-  }
-
-  loading.value = true;
-  try {
-    const result = await window.electronAPI.gitCheckoutRemoteBranch(targetProject.path, branchName);
-
-    if (result.success) {
-      message.success(`已检出远程分支: ${branchName}`);
-      const localBranch = branchName.replace('origin/', '');
-      projectStore.updateProject(targetProject.id, { gitBranch: localBranch });
-      if (project.value?.id !== targetProject.id) return;
-      currentBranch.value = localBranch;
-      await loadBranches();
-      await refreshGitStatus();
-    } else {
-      message.error('检出远程分支失败: ' + result.error);
-    }
-  } catch (error) {
-    message.error('检出远程分支失败: ' + error.message);
-  } finally {
-    loading.value = false;
-  }
+  refreshWorkspace();
+  if (view.value === 'tree') loadHistory({ refName: result.switched ? '' : history.value.ref });
 }
 
 // 切换文件暂存状态
@@ -552,11 +481,13 @@ async function pullChanges() {
 
   pulling.value = true;
   try {
-    const result = await window.electronAPI.gitPull(project.value.path);
+    const selected = project.value;
+    const result = await window.electronAPI.gitPull(selected.path);
 
     if (result.success) {
       message.success('拉取成功！');
-      await refreshGitStatus();
+      notifyWorktree(selected.path);
+      if (project.value === selected) refreshWorkspace();
     } else {
       message.error('拉取失败: ' + result.error);
     }
@@ -573,8 +504,11 @@ function showPushDialog() {
     return;
   }
 
-  // 默认推送到同名远程分支
-  targetRemoteBranch.value = currentBranch.value;
+  const { upstream, remotes } = branchData.value;
+  const tracked = Object.hasOwn(upstream, currentBranch.value) ? upstream[currentBranch.value] : '';
+  const remote = remotes.find(item => tracked.startsWith(item.name + '/'));
+  pushRemote.value = remote?.name || remotes.find(item => item.name === 'origin')?.name || remotes[0]?.name;
+  targetRemoteBranch.value = remote ? tracked.slice(remote.name.length + 1) : currentBranch.value;
   pushDialogVisible.value = true;
 }
 
@@ -589,7 +523,8 @@ async function performPush() {
     const result = await window.electronAPI.gitPush(
       project.value.path,
       currentBranch.value,
-      targetRemoteBranch.value
+      targetRemoteBranch.value,
+      pushRemote.value
     );
 
     if (result.success) {
@@ -687,9 +622,6 @@ async function openFile(filePath) {
 }
 
 @container (max-width: 520px) {
-  .git-views:has([value="tree"]:checked), .staging-actions {
-    flex-basis: 100%;
-  }
   .terminal-shell {
     font-size: 0;
   }
@@ -708,19 +640,18 @@ async function openFile(filePath) {
   margin-right: auto;
 }
 
-.checkout-button {
-  display: inline-flex;
-  align-items: center;
+.git-toolbar :deep(.branch-tools) {
+  flex: 1 1 185px;
+  max-width: 360px;
 }
-
-.checkout-name {
-  max-width: clamp(92px, 100cqw - 513px, 320px);
-  text-overflow: ellipsis;
-  overflow: hidden;
+.staging-actions { margin-left: auto; }
+@container (max-width: 720px) {
+  .git-views { flex-basis: 100%; }
+  .git-toolbar :deep(.branch-tools) { max-width: none; }
 }
-
-@container (max-width: 615px) {
-  .checkout-name { max-width: clamp(92px, 100cqw - 285px, 320px); }
+@container (max-width: 455px) {
+  .git-toolbar :deep(.branch-tools) { flex-basis: 100%; }
+  .staging-actions { margin-left: 0; }
 }
 
 .git-content {
