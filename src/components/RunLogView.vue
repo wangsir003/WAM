@@ -67,11 +67,12 @@ import {
   PauseOutlined, SearchOutlined, UndoOutlined, UpOutlined, VerticalAlignBottomOutlined
 } from '@ant-design/icons-vue';
 import { useDeviceLogs } from '@/stores/deviceLogs';
+import { captureCrashes } from '@/utils/deviceCrashes';
 import { acceptsLog, createLogBuffer, selectLogRows } from '@/utils/runLogs';
 import { createLogViewer } from '@/utils/logViewer';
 
 const props = defineProps({ active: Boolean });
-const emit = defineEmits(['count', 'source']);
+const emit = defineEmits(['count', 'source', 'crash']);
 const deviceLogs = useDeviceLogs();
 const host = ref();
 const search = ref();
@@ -106,6 +107,7 @@ function publish() {
 
 function receive(data) {
   if (!acceptsLog(data, deviceLogs.active.monitor)) return;
+  if (data.logcatId && captureCrashes(deviceLogs.active.monitor, data.data)) emit('crash', deviceLogs.active.monitor);
   buffer.append(data);
   timer ??= setTimeout(publish, 75);
 }

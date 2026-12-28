@@ -57,11 +57,14 @@
       <span v-if="deviceLogs.active.monitor" class="ws-truncate">{{ deviceLogs.active.monitor.packageName }}</span>
     </div>
 
-    <RunLogView v-show="activeTab === 'logs'" ref="runLogs" :active="activeTab === 'logs'" @count="count = $event"
+    <button v-if="lastCrash" class="crash-notice" @click="inspectCrash">
+      发现异常 · {{ lastCrash.deviceId }}　查看堆栈与分析 ›
+    </button>
+    <RunLogView @crash="lastCrash = $event" v-show="activeTab === 'logs'" ref="runLogs" :active="activeTab === 'logs'" @count="count = $event"
       @source="openSource" />
 
     <!-- 类树结构视图 -->
-    <ClassTreeView v-if="activeTab === 'classTree'" :location="location" @location-done="finishSource" />
+    <ClassTreeView :key="sourceId" v-if="activeTab === 'classTree'" :location="location" @location-done="finishSource" />
 
     <KeepAlive>
       <GitPanel v-if="activeTab === 'git'" />
@@ -90,6 +93,15 @@ const deviceLogs = useDeviceLogs();
 const runLogs = ref();
 const count = ref(0);
 const location = ref(null);
+const sourceId = ref(0);
+const lastCrash = ref(null);
+const emit = defineEmits(['tools']);
+function inspectCrash() {
+  const { deviceId, packageName } = lastCrash.value;
+  emit('tools', { deviceId, packageName, tab: 'crashes' });
+  lastCrash.value = null;
+}
+defineExpose({ openSource });
 
 // 使用 store 中的 activeTab
 const activeTab = computed({
@@ -100,6 +112,7 @@ const activeTab = computed({
 function openSource(target) {
   const project = projectStore.selectedProject;
   if (!project?.path || project.isApkOnly) return message.info('请先选择对应的源码项目');
+  sourceId.value++;
   location.value = target;
   activeTab.value = 'classTree';
 }
@@ -146,6 +159,7 @@ function closeLog() {
   --log-error: #b62430;
   --log-warning: #965c0a;
 }
+.crash-notice { background: var(--log-tool); color: var(--log-error); text-align: left; padding: 7px 14px; border: 0; border-bottom: 1px solid var(--log-border); cursor: pointer; }
 .log-header, .live-actions {
   display: flex;
   align-items: center;

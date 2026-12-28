@@ -63,16 +63,18 @@
             <div v-show="!settingsClient" class="content-wrapper android-workspace" :class="{ 'is-light': !isDark }">
               <div :class="['function-area', { 'full-width': !projectStore.isRunning }]">
                 <div class="workspace-panels">
-                  <ProjectDetail />
-                  <DeviceManager v-model:multi-connect-open="multiConnectOpen" />
+                  <ProjectDetail :light="!isDark" />
+                  <DeviceManager v-model:multi-connect-open="multiConnectOpen" @tools="openTools" />
                   <DevToolbox v-model:multi-connect-open="multiConnectOpen" />
                 </div>
               </div>
 
               <div v-if="projectStore.isRunning" class="log-area">
-                <LogConsole />
+                <LogConsole ref="logConsole" @tools="openTools" />
               </div>
             </div>
+            <DeviceTools v-if="tools" :key="tools.deviceId" v-bind="tools" :light="!isDark"
+              @close="tools = null" @source="locateSource" />
             <RobotSetupLauncher v-if="!showRobotSetup && !settingsClient" @open="openRobotSetup" />
           </div>
         </a-layout-content>
@@ -82,7 +84,7 @@
 </template>
 
 <script setup>
-import { ref, computed, defineAsyncComponent } from 'vue';
+import { ref, computed, defineAsyncComponent, nextTick } from 'vue';
 import { message, theme } from 'ant-design-vue';
 import {
   PlusOutlined, DownOutlined, FolderOpenOutlined, FileOutlined,
@@ -100,6 +102,19 @@ import './styles/workspace.css';
 import RobotSetupLauncher from '@/components/RobotSetupLauncher.vue';
 
 const projectStore = useProjectStore();
+const DeviceTools = defineAsyncComponent(() => import('@/components/DeviceTools.vue'));
+const tools = ref(null);
+const logConsole = ref(null);
+function openTools(options) {
+  tools.value = { packageName: projectStore.selectedProject?.packageName || '', ...options };
+}
+async function locateSource(target) {
+  if (!projectStore.selectedProject?.path || projectStore.selectedProject.isApkOnly) return message.info('请先选择对应的源码项目');
+  tools.value = null;
+  projectStore.setRunning(true);
+  await nextTick();
+  logConsole.value?.openSource(target);
+}
 const ProviderSettings = defineAsyncComponent(() => import('@/components/ProviderSettings.vue'));
 const RobotSetup = defineAsyncComponent(() => import('@/components/RobotSetup.vue'));
 const { sidebar, collapsed, compact, dragging, onPointerDown, onClick, cancelDrag } = useSidebarDrag();

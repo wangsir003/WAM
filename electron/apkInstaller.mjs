@@ -18,19 +18,23 @@ async function runAdb(args, timeout, signal) {
   }
 }
 
-async function installOnDevice(apkPath, deviceId, run, log, signal) {
-  const { size } = await stat(apkPath);
+async function installOnDevice(apkPath, deviceId, run, log, signal, size, update) {
   signal?.throwIfAborted();
   if (!size) throw new Error('APK 文件为空');
   const adb = (args, timeout) => run(['-s', deviceId, ...args], timeout, signal);
   const progressId = randomUUID();
   const remote = `/data/local/tmp/wam-${progressId}.apk`;
+  const started = Date.now();
   let percent = 0;
   let polling = true;
   let timer;
 
   function progress(type, text) {
     log(type, `${text} ${percent}%`, { progressId, percent });
+    if (type === 'stdout') {
+      const elapsed = Math.max(1, Date.now() - started);
+      update('transfer', { percent, bytesPerSecond: size * percent * 10 / elapsed });
+    }
   }
 
   // ADB 在非交互式管道中不一定输出百分比。以设备实际收到的字节数为准，
@@ -65,6 +69,7 @@ async function installOnDevice(apkPath, deviceId, run, log, signal) {
     }
     percent = 100;
     progress('success', '传输完成');
+    update('install', { percent: 100 });
     log('stdout', '安装中…');
     const output = await adb(['shell', 'pm', 'install', '-r', remote], 180_000);
     if (!/^Success\s*$/m.test(output)) throw new Error(output || '设备未确认安装成功');
@@ -76,43 +81,89 @@ async function installOnDevice(apkPath, deviceId, run, log, signal) {
   }
 }
 
-export async function installApk({ apkPath, devices, autoLaunch, packageName }, {
-  send, launch, readAppInfo, adb = runAdb, signal
+export async function installApk({ apkPath, devices, autoLaunch, packageName, concurrency, expectedFile }, {
+  send, launch, readAppInfo, adb = runAdb, signal, progress = () => {}, registerCancel
 }) {
   signal?.throwIfAborted();
-  const results = [];
-  send({ type: 'stdout', data: `准备安装 ${basename(apkPath)}（${devices.length} 台设备）` });
-  if (autoLaunch && !packageName) packageName = (await readAppInfo(apkPath))?.packageName;
-  for (const deviceId of devices) {
-    signal?.throwIfAborted();
-    const log = (type, text, progress) => send({ type, data: `[${deviceId}] ${text}`, ...progress });
-    try {
-      await installOnDevice(apkPath, deviceId, adb, log, signal);
-      signal?.throwIfAborted();
-    } catch (error) {
-      signal?.throwIfAborted();
-      log('error', `✗ 安装失败：${error.message}`);
-      results.push({ deviceId, success: false, error: error.message });
-      continue;
-    }
+  const targets = [...new Set(devices)];
+  const limit = Math.min(targets.length, Number.isInteger(concurrency) ? Math.max(1, Math.min(5, concurrency)) : 3);
+  const results = new Array(targets.length);
+  const pending = new Set(targets);
+  const working = new Map();
+  const cancel = deviceId => {
+    if (!pending.delete(deviceId)) return false;
+    working.get(deviceId)?.abort();
+    progress({ deviceId, stage: 'cancelled' });
+    send({ type: 'warning', data: `[${deviceId}] 已取消本次安装任务` });
+    return true;
+  };
+  registerCancel?.(cancel);
+  const stop = () => working.forEach(controller => controller.abort());
+  signal?.addEventListener('abort', stop, { once: true });
+  let next = 0;
+  const cancelled = deviceId => ({ deviceId, success: false, cancelled: true });
 
-    log('success', '✓ 安装成功');
-    const result = { deviceId, success: true };
-    results.push(result);
-    if (!autoLaunch) continue;
-
-    try {
-      log('stdout', `启动中… ${packageName || ''}`);
-      await launch(deviceId, packageName, signal);
-      signal?.throwIfAborted();
-      result.launched = true;
-      log('success', `✓ 已从桌面入口启动 ${packageName}`);
-    } catch (error) {
-      signal?.throwIfAborted();
-      result.launched = false;
-      result.launchError = error.message;
-      log('warning', `⚠ 启动应用失败：${error.message}`);
+  async function worker(size) {
+    while (!signal?.aborted && next < targets.length) {
+      const index = next++;
+      const deviceId = targets[index];
+      if (!pending.has(deviceId)) {
+        results[index] = cancelled(deviceId);
+        continue;
+      }
+      const controller = new AbortController();
+      working.set(deviceId, controller);
+      const local = controller.signal;
+      const log = (type, text, extra) => send({ type, data: `[${deviceId}] ${text}`, ...extra });
+      const update = (stage, data) => progress({ deviceId, stage, ...data });
+      const result = results[index] = { deviceId, success: false };
+      try {
+        await installOnDevice(apkPath, deviceId, adb, log, local, size, update);
+        local.throwIfAborted();
+        result.success = true;
+        log('success', '✓ 安装成功');
+        if (autoLaunch) {
+          update('launch');
+          log('stdout', `启动中… ${packageName || ''}`);
+          await launch(deviceId, packageName, local);
+          local.throwIfAborted();
+          result.launched = true;
+          log('success', `✓ 已从桌面入口启动 ${packageName}`);
+        }
+        update('done');
+      } catch (error) {
+        if (local.aborted) {
+          results[index] = cancelled(deviceId);
+        } else if (result.success) {
+          result.launched = false;
+          result.launchError = error.message;
+          log('warning', `⚠ 启动应用失败：${error.message}`);
+          update('launchFailed', { error: error.message });
+        } else {
+          result.error = error.message;
+          log('error', `✗ 安装失败：${error.message}`);
+          update('failed', { error: error.message });
+        }
+      } finally {
+        working.delete(deviceId);
+        pending.delete(deviceId);
+      }
     }
   }
-  return results;
+
+  try {
+    send({ type: 'stdout', data: `准备安装 ${basename(apkPath)}（${targets.length} 台设备，并发 ${limit}）` });
+    const { size, mtimeMs } = await stat(apkPath);
+    signal?.throwIfAborted();
+    if (expectedFile && (expectedFile.size !== size || expectedFile.mtimeMs !== mtimeMs)) {
+      throw new Error('原 APK 文件已变化，请重新选择安装包');
+    }
+    progress({ file: { size, mtimeMs } });
+    if (autoLaunch && !packageName) packageName = (await readAppInfo(apkPath))?.packageName;
+    await Promise.all(Array.from({ length: limit }, () => worker(size)));
+    signal?.throwIfAborted();
+    return results;
+  } finally {
+    signal?.removeEventListener('abort', stop);
+  }
 }

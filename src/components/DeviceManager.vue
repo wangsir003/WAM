@@ -242,8 +242,23 @@
               </div>
             </div>
             <div class="ws-actions device-tools">
-              <a-button size="small" type="text" title="页面结构" aria-label="页面结构" :icon="h(ApartmentOutlined)" @click.stop="handlePageStructure(device.id)"><span>结构</span></a-button>
+              <a-button size="small" type="text" title="实时识别当前页面与结构" aria-label="页面结构" :icon="h(ApartmentOutlined)" @click.stop="openTool(device, 'page')"><span>结构</span></a-button>
               <a-button size="small" title="投屏" aria-label="投屏" :icon="h(DesktopOutlined)" :loading="scrcpyLoading[device.id]" @click.stop="handleScrcpy(device.id)"><span>投屏</span></a-button>
+              <a-dropdown placement="bottomRight" :trigger="['click']">
+                <a-button type="text" size="small" class="tools-trigger" title="设备工具与诊断" aria-label="设备工具与诊断"
+                  :disabled="device.status && device.status !== 'online'" @click.stop>工具 <DownOutlined /></a-button>
+                <template #overlay>
+                  <a-menu @click="openTool(device, $event.key)">
+                    <a-menu-item key="files"><FolderOpenOutlined /> 文件管理</a-menu-item>
+                    <a-menu-item key="apps"><AppstoreOutlined /> 应用管理</a-menu-item>
+                    <a-menu-item key="page"><ApartmentOutlined /> 当前页面</a-menu-item>
+                    <a-menu-divider />
+                    <a-menu-item key="performance"><DashboardOutlined /> 性能监控与录制</a-menu-item>
+                    <a-menu-item key="crashes"><BugOutlined /> 崩溃分析</a-menu-item>
+                    <a-menu-item key="report"><FileZipOutlined /> 收集故障包</a-menu-item>
+                  </a-menu>
+                </template>
+              </a-dropdown>
               <a-button v-if="isWifiDevice(device.id)" size="small" type="text" danger title="断开无线连接" aria-label="断开无线连接"
                 :icon="h(DisconnectOutlined)" :loading="disconnectingDevices[device.id]" @click.stop="disconnectWifiDevice(device.id)" />
             </div>
@@ -287,65 +302,6 @@
       </a-form>
     </a-modal>
 
-    <!-- 页面结构弹窗 -->
-    <a-modal
-      v-model:open="pageStructureModalVisible"
-      width="800px"
-      :footer="null"
-      :bodyStyle="{ maxHeight: '70vh', overflow: 'auto', padding: '16px' }"
-    >
-      <template #title>
-        <div style="display: flex; align-items: center; justify-content: space-between; width: calc(100% - 56px);">
-          <span>页面结构信息</span>
-          <a-button
-            type="text"
-            size="small"
-            :icon="h(ReloadOutlined)"
-            :loading="pageStructureRefreshing"
-            @click.stop="refreshPageStructure"
-            title="刷新"
-          >
-            刷新
-          </a-button>
-        </div>
-      </template>
-      <a-spin :spinning="pageStructureRefreshing" tip="正在获取页面结构...">
-        <div v-if="currentPageStructure" class="page-structure-content">
-          <a-tree
-            :tree-data="pageTreeData"
-            :show-line="true"
-            :default-expand-all="true"
-            :selectable="false"
-          >
-            <template #title="{ title, fullPath, isLeaf }">
-              <div class="tree-node-title">
-                <span class="node-text">{{ title }}</span>
-                <div v-if="fullPath" class="node-actions">
-                  <a-button
-                    size="small"
-                    type="text"
-                    @click="copyToClipboard(fullPath)"
-                    title="复制完整路径"
-                  >
-                    <CopyOutlined />
-                  </a-button>
-                  <a-button
-                    v-if="isLeaf"
-                    size="small"
-                    type="text"
-                    @click="copyToClipboard(getClassName(fullPath))"
-                    title="复制类名"
-                  >
-                    <FileTextOutlined />
-                  </a-button>
-                </div>
-              </div>
-            </template>
-          </a-tree>
-        </div>
-        <a-empty v-else description="暂无数据" />
-      </a-spin>
-    </a-modal>
   </section>
 </template>
 
@@ -360,8 +316,7 @@ import {
   ThunderboltFilled,
   ThunderboltOutlined,
   ApartmentOutlined,
-  CopyOutlined,
-  FileTextOutlined,
+  FolderOpenOutlined, AppstoreOutlined, DashboardOutlined, BugOutlined, FileZipOutlined,
   EditOutlined,
   DisconnectOutlined,
   ScanOutlined,
@@ -382,10 +337,10 @@ const statusLabels = { online: '在线', offline: '离线', unauthorized: '未�
 const onlineCount = computed(() => projectStore.devices.filter(device => !device.status || device.status === 'online').length);
 const refreshing = ref(false);
 const scrcpyLoading = reactive({});
-const pageStructureModalVisible = ref(false);
-const currentPageStructure = ref(null);
-const currentDeviceId = ref(null);
-const pageStructureRefreshing = ref(false);
+const emit = defineEmits(['tools']);
+function openTool(device, tab) {
+  emit('tools', { deviceId: device.id, title: getDeviceDisplayName(device), tab });
+}
 const screenMirrorType = ref('qtscrcpy');
 
 // WiFi 连接相关
@@ -836,166 +791,6 @@ async function batchScreenshot() {
   });
 }
 
-// 获取页面结构信息
-async function handlePageStructure(deviceId) {
-  // 先打开弹窗并显示加载状态
-  pageStructureModalVisible.value = true;
-  currentPageStructure.value = null;
-  currentDeviceId.value = deviceId;
-  pageStructureRefreshing.value = true;
-
-  try {
-    const result = await window.electronAPI.getPageStructure(deviceId);
-
-    if (result.success) {
-      currentPageStructure.value = result.data;
-    } else {
-      message.error(result.error);
-      pageStructureModalVisible.value = false;
-    }
-  } catch (error) {
-    message.error('获取页面结构失败: ' + error.message);
-    pageStructureModalVisible.value = false;
-  } finally {
-    pageStructureRefreshing.value = false;
-  }
-}
-
-// 刷新页面结构
-async function refreshPageStructure() {
-  if (!currentDeviceId.value) {
-    message.warning('无法刷新：设备信息丢失');
-    return;
-  }
-
-  pageStructureRefreshing.value = true;
-  try {
-    const result = await window.electronAPI.getPageStructure(currentDeviceId.value);
-
-    if (result.success) {
-      currentPageStructure.value = result.data;
-      message.success('页面结构已刷新');
-    } else {
-      message.error(result.error);
-    }
-  } catch (error) {
-    message.error('刷新失败: ' + error.message);
-  } finally {
-    pageStructureRefreshing.value = false;
-  }
-}
-
-// 构建树形数据
-const pageTreeData = computed(() => {
-  if (!currentPageStructure.value) return [];
-
-  const data = currentPageStructure.value;
-  const treeData = [];
-
-  // 1. 包名
-  if (data.packageName) {
-    treeData.push({
-      title: `📦 包名: ${data.packageName}`,
-      key: 'package',
-      fullPath: data.packageName,
-      isLeaf: true
-    });
-  }
-
-  // 2. Activity 栈（类似 MT 管理器的显示方式）
-  if (data.activityStack && data.activityStack.length > 0) {
-    // 反转数组，从顶到底显示（最新的在上面）
-    const reversedStack = [...data.activityStack].reverse();
-
-    treeData.push({
-      title: `📱 当前入库 (${data.activityStack.length} 层)`,
-      key: 'activity-stack',
-      children: reversedStack.map((activity, index) => {
-        const isTop = index === 0; // 第一个是栈顶
-        const displayTitle = isTop ? `${activity} (栈顶)` : activity;
-
-        return {
-          title: displayTitle,
-          key: `activity-${index}`,
-          fullPath: activity,
-          isLeaf: true
-        };
-      })
-    });
-  } else if (data.activity) {
-    // 如果没有栈信息，显示单个 Activity
-    treeData.push({
-      title: `📱 Activity: ${data.activity}`,
-      key: 'activity',
-      fullPath: data.activity,
-      isLeaf: true
-    });
-  }
-
-  // 3. Intent 信息
-  if (data.intentInfo) {
-    treeData.push({
-      title: `🔗 Intent 信息`,
-      key: 'intent',
-      children: [{
-        title: data.intentInfo,
-        key: 'intent-info',
-        fullPath: data.intentInfo,
-        isLeaf: true
-      }]
-    });
-  }
-
-  // 4. Fragments
-  if (data.fragments && data.fragments.length > 0) {
-    treeData.push({
-      title: `🧩 Fragments (${data.fragments.length})`,
-      key: 'fragments',
-      children: data.fragments.map((fragment, index) => ({
-        title: fragment,
-        key: `fragment-${index}`,
-        fullPath: fragment,
-        isLeaf: true
-      }))
-    });
-  }
-
-  // 5. Dialogs
-  if (data.dialogs && data.dialogs.length > 0) {
-    treeData.push({
-      title: `💬 Dialogs (${data.dialogs.length})`,
-      key: 'dialogs',
-      children: data.dialogs.map((dialog, index) => ({
-        title: `${dialog.type}: ${dialog.info}`,
-        key: `dialog-${index}`,
-        fullPath: dialog.info,
-        isLeaf: true
-      }))
-    });
-  }
-
-  // 6. Window 信息
-  if (data.windowInfo) {
-    treeData.push({
-      title: `🪟 Window: ${data.windowInfo}`,
-      key: 'window',
-      fullPath: data.windowInfo,
-      isLeaf: true
-    });
-  }
-
-  // 注释：View 层级查询已禁用（查询太慢，一般用不上）
-  // if (data.viewHierarchy && data.viewHierarchy.length > 0) {
-  //   treeData.push({
-  //     title: `🌳 View 层级 (${data.viewHierarchy.length} 个有效节点)`,
-  //     key: 'views',
-  //     children: data.viewHierarchy.map((view, index) => { ... })
-  //   });
-  // }
-
-  return treeData;
-});
-
 // 复制到剪贴板
 function copyToClipboard(text) {
   navigator.clipboard.writeText(text).then(() => {
@@ -1003,12 +798,6 @@ function copyToClipboard(text) {
   }).catch(() => {
     message.error('复制失败');
   });
-}
-
-// 获取类名（从完整路径中提取）
-function getClassName(fullPath) {
-  const parts = fullPath.split('.');
-  return parts[parts.length - 1];
 }
 
 async function handleScrcpy(deviceId) {
@@ -1313,40 +1102,9 @@ async function handleScrcpy(deviceId) {
   color: #40a9ff;
 }
 
-/* 页面结构弹窗样式 */
-.page-structure-content {
-  font-size: 13px;
-}
-
-.tree-node-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding-right: 8px;
-}
-
-.node-text {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.node-actions {
-  display: flex;
-  gap: 4px;
-  opacity: 0;
-  transition: opacity 0.2s;
-}
-
-.tree-node-title:hover .node-actions {
-  opacity: 1;
-}
-
-.node-actions .ant-btn {
-  padding: 0 4px;
-  height: 22px;
-  font-size: 12px;
+.device-tools .tools-trigger :deep(.anticon-down) { font-size: 10px; margin-inline-start: 3px; }
+@container workspace (max-width: 490px) {
+  .device-tools .tools-trigger :deep(.anticon-down) { display: none; }
+  .device-tools .tools-trigger { padding-inline: 4px; }
 }
 </style>

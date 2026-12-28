@@ -196,13 +196,17 @@ async function refreshTree() {
     classes.value = result.classes.map(entry => classDocument(entry, path));
     search.buildIndex(classes.value);
     if (props.location) {
-      input.value = props.location.name + ':' + props.location.line;
+      const { name, line, className } = props.location;
+      const fullName = className?.split('$')[0];
+      input.value = fullName || name + ':' + line;
       setQuery();
       await nextTick();
       if (serial !== request) return;
-      const matching = documents.value.filter(doc => doc.relativePath.split('/').pop() === props.location.name);
+      const matching = fullName
+        ? documents.value.filter(doc => doc.fullName === fullName || doc.simpleName === fullName)
+        : documents.value.filter(doc => doc.relativePath.split('/').pop() === name);
       if (matching.length && new Set(matching.map(doc => doc.filePath)).size === 1) {
-        preview(matching.findLast(doc => doc.line <= props.location.line) || matching[0]);
+        preview(matching.findLast(doc => doc.line <= line) || matching[0]);
       } else {
         emit('locationDone', false);
         message.info(matching.length ? '存在同名源码，请按模块选择文件' : '当前项目中未找到对应源码');

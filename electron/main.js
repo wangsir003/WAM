@@ -19,6 +19,10 @@ import {
   pushGitBranch, readGitBranches, renameGitBranch
 } from './gitBranches.mjs';
 import { readReleaseProject } from './releaseProject.mjs';
+import { registerDeviceBrowserIpc } from './deviceBrowser.mjs';
+import { registerDevicePerformanceIpc } from './devicePerformance.mjs';
+import { registerDeviceDiagnosticsIpc } from './deviceDiagnostics.mjs';
+import { registerDevicePageIpc, readPage } from './devicePage.mjs';
 import { registerProjectRunIpc } from './projectRunIpc.mjs';
 import { registerRobotSetupIpc } from './robotSetupIpc.mjs';
 import { registerProjectTerminal } from './projectTerminal.mjs';
@@ -55,6 +59,10 @@ const __dirname = dirname(__filename);
 
 let mainWindow = null;
 const logSessions = createLogSessions();
+registerDeviceBrowserIpc({ ipcMain, dialog, BrowserWindow, launch: launchInstalledApp });
+registerDevicePerformanceIpc({ ipcMain, dialog, BrowserWindow });
+registerDeviceDiagnosticsIpc({ ipcMain, dialog, BrowserWindow });
+registerDevicePageIpc(ipcMain);
 registerAdbCommandIpc({
   ipcMain,
   confirm: async (sender, options) => {
@@ -464,7 +472,7 @@ ipcMain.handle('get-adb-devices', async () => {
 // 获取当前页面结构信息
 ipcMain.handle('get-page-structure', async (event, deviceId) => {
   try {
-    const pageInfo = await getCurrentPageInfo(deviceId);
+    const pageInfo = await readPage(deviceId, true);
     return { success: true, data: pageInfo };
   } catch (error) {
     return {
@@ -661,238 +669,6 @@ async function getDeviceBattery(deviceId) {
   } catch (error) {
     console.log(`获取设备 ${deviceId} 电池信息失败:`, error.message);
     return { level: null, isCharging: false };
-  }
-}
-
-// 检查并授予 Android 权限
-async function checkAndGrantPermissions(deviceId) {
-  try {
-    // 检查是否需要授予权限
-    // 1. 检查 DUMP 权限
-    const dumpCheck = await executeCommand('adb', [
-      '-s', deviceId,
-      'shell',
-      'pm',
-      'list',
-      'packages',
-      '-e',
-      'com.android.shell'
-    ]);
-
-    if (!dumpCheck.includes('com.android.shell')) {
-      console.log('需要授予 DUMP 权限');
-    }
-
-    // 2. 授予读取窗口内容的权限
-    try {
-      await executeCommand('adb', [
-        '-s', deviceId,
-        'shell',
-        'settings',
-        'put',
-        'secure',
-        'enabled_accessibility_services',
-        'com.android.shell/.BugreportWarningActivity'
-      ]);
-      console.log('已尝试授予辅助功能权限');
-    } catch (error) {
-      console.log('授予辅助功能权限失败（可能已有权限）:', error.message);
-    }
-
-    return { success: true };
-  } catch (error) {
-    console.log('检查权限失败:', error.message);
-    return { success: false, error: error.message };
-  }
-}
-
-// 获取当前页面信息（Activity、Fragment、Dialog 等）
-async function getCurrentPageInfo(deviceId) {
-  try {
-    // 先尝试授予必要的权限
-    await checkAndGrantPermissions(deviceId);
-
-    const result = {
-      packageName: null,
-      activity: null,
-      activityStack: [],  // 新增：Activity 栈
-      fragments: [],
-      dialogs: [],
-      windowInfo: null,
-      viewHierarchy: null,
-      intentInfo: null
-    };
-
-    // 1. 使用 dumpsys activity activities 获取完整的 Activity 栈
-    const activitiesOutput = await executeCommand('adb', [
-      '-s', deviceId,
-      'shell',
-      'dumpsys',
-      'activity',
-      'activities'
-    ]);
-
-    // 解析完整的 Activity 栈（从底到顶）
-    // 匹配所有 ActivityRecord
-    const activityRegex = /ActivityRecord\{[^\s]+\s+\S+\s+([^\s]+)\s+/g;
-    let activityMatch;
-    const foundActivities = [];
-
-    while ((activityMatch = activityRegex.exec(activitiesOutput)) !== null) {
-      const activityStr = activityMatch[1];
-      if (activityStr && activityStr.includes('/')) {
-        foundActivities.push(activityStr);
-      }
-    }
-
-    // 去重并保留顺序
-    const uniqueActivities = [...new Set(foundActivities)];
-    result.activityStack = uniqueActivities;
-
-    // 设置当前 Activity（栈顶，即最后一个）
-    if (uniqueActivities.length > 0) {
-      result.activity = uniqueActivities[uniqueActivities.length - 1];
-      result.packageName = result.activity.split('/')[0];
-    }
-
-    // 备选：使用 mResumedActivity
-    if (!result.activity) {
-      const resumedMatch = activitiesOutput.match(/mResumedActivity:\s*ActivityRecord\{[^\s]+\s+\S+\s+([^\s]+)\s+/);
-      if (resumedMatch) {
-        const activityStr = resumedMatch[1];
-        result.activity = activityStr;
-        if (activityStr.includes('/')) {
-          result.packageName = activityStr.split('/')[0];
-        }
-      }
-    }
-
-    // 2. 获取详细的 Activity 信息（用于 Fragment 和 Intent）
-    if (result.packageName) {
-      try {
-        const topOutput = await executeCommand('adb', [
-          '-s', deviceId,
-          'shell',
-          'dumpsys',
-          'activity',
-          result.packageName
-        ]);
-
-        // 解析 Fragment 信息
-        const fragmentRegex = /Fragment\{[^}]*\s+([a-zA-Z0-9_.]+Fragment[a-zA-Z0-9_]*)[^}]*\}/g;
-        let fragmentMatch;
-        const foundFragments = new Set();
-
-        while ((fragmentMatch = fragmentRegex.exec(topOutput)) !== null) {
-          const fragmentClass = fragmentMatch[1];
-          if (!foundFragments.has(fragmentClass)) {
-            foundFragments.add(fragmentClass);
-            result.fragments.push(fragmentClass);
-          }
-        }
-
-        // 解析 Intent 信息
-        const intentMatch = topOutput.match(/Intent\s*\{([^}]+)\}/);
-        if (intentMatch) {
-          result.intentInfo = intentMatch[1].trim();
-        }
-
-        // 解析 Dialog 信息
-        const dialogRegex = /(Dialog|BottomSheet|PopupWindow)[^{]*\{([^}]+)\}/gi;
-        let dialogMatch;
-        while ((dialogMatch = dialogRegex.exec(topOutput)) !== null) {
-          result.dialogs.push({
-            type: dialogMatch[1],
-            info: dialogMatch[2].trim()
-          });
-        }
-      } catch (error) {
-        console.log('获取详细 Activity 信息失败:', error.message);
-      }
-    }
-
-    // 3. 获取 Window 信息
-    try {
-      const windowOutput = await executeCommand('adb', [
-        '-s', deviceId,
-        'shell',
-        'dumpsys',
-        'window',
-        'windows'
-      ]);
-
-      // 解析当前聚焦的窗口
-      const focusedWindowMatch = windowOutput.match(/mCurrentFocus=Window\{[^\s]+\s+\S+\s+([^\}]+)\}/);
-      if (focusedWindowMatch) {
-        result.windowInfo = focusedWindowMatch[1].trim();
-      }
-    } catch (error) {
-      console.log('获取 Window 信息失败:', error.message);
-    }
-
-    return result;
-  } catch (error) {
-    console.error(`获取设备 ${deviceId} 页面信息失败:`, error);
-    throw error;
-  }
-}
-
-// 解析 View 层级（改进版本）
-function parseViewHierarchy(xmlString) {
-  try {
-    // 清理 XML 字符串
-    const cleanXml = xmlString.replace(/^[^\<]*/, '').trim();
-
-    if (!cleanXml || !cleanXml.includes('<hierarchy')) {
-      console.log('无效的 XML 结构');
-      return null;
-    }
-
-    const nodes = [];
-    // 匹配所有 node 标签
-    const nodeRegex = /<node\s+([^>]+)>/g;
-    let match;
-    let count = 0;
-
-    while ((match = nodeRegex.exec(cleanXml)) !== null && count < 50) {
-      const attributes = match[1];
-
-      // 提取 class 属性
-      const classMatch = attributes.match(/class="([^"]+)"/);
-      if (!classMatch) continue;
-
-      // 提取 text 属性
-      const textMatch = attributes.match(/text="([^"]+)"/);
-
-      // 提取 resource-id 属性
-      const idMatch = attributes.match(/resource-id="([^"]+)"/);
-
-      // 提取 content-desc 属性
-      const descMatch = attributes.match(/content-desc="([^"]+)"/);
-
-      // 提取 bounds 属性
-      const boundsMatch = attributes.match(/bounds="([^"]+)"/);
-
-      const node = {
-        class: classMatch[1],
-        text: textMatch ? textMatch[1] : null,
-        id: idMatch ? idMatch[1] : null,
-        desc: descMatch ? descMatch[1] : null,
-        bounds: boundsMatch ? boundsMatch[1] : null
-      };
-
-      // 只添加有意义的节点（有文本、ID 或描述）
-      if (node.text || node.id || node.desc) {
-        nodes.push(node);
-        count++;
-      }
-    }
-
-    console.log(`解析到 ${nodes.length} 个 View 节点`);
-    return nodes.length > 0 ? nodes : null;
-  } catch (error) {
-    console.log('解析 View 层级失败:', error.message);
-    return null;
   }
 }
 

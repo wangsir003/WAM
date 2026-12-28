@@ -104,7 +104,7 @@ for (const phase of ['push', 'pm', 'launch']) {
     const events = [];
     const actions = [];
     const install = installApk({
-      apkPath, devices: ['one', 'two'], autoLaunch: true, packageName: 'demo.app'
+      apkPath, devices: ['one', 'two'], concurrency: 1, autoLaunch: true, packageName: 'demo.app'
     }, {
       signal: controller.signal,
       send: event => events.push(event),
@@ -116,12 +116,12 @@ for (const phase of ['push', 'pm', 'launch']) {
           assert.equal(signal, undefined);
           return;
         }
-        assert.equal(signal, controller.signal);
+        assert.equal(signal.aborted, false);
         if (phase === name) controller.abort();
         return 'Success';
       },
       async launch(device, pkg, signal) {
-        assert.equal(signal, controller.signal);
+        assert.equal(signal.aborted, false);
         actions.push('launch');
         controller.abort();
       }
@@ -137,3 +137,53 @@ for (const phase of ['push', 'pm', 'launch']) {
     }
   });
 }
+
+test('bounded parallel installation cancels queued & running devices without touching other targets', { timeout: 4500 }, async t => {
+  const apkPath = await fixture(t);
+  const active = new Set();
+  const pushed = [];
+  const launched = [];
+  const updates = [];
+  let cancel;
+  let peak = 0;
+  const outcomes = await installApk({
+    apkPath, devices: ['A', 'B', 'C', 'D', 'E', 'A'], autoLaunch: true, packageName: 'app.test', concurrency: 2
+  }, {
+    send() {},
+    registerCancel(fn) { cancel = fn; },
+    progress(data) { updates.push(data); },
+    async adb([, id, command, action], timeout, signal) {
+      if (command === 'push') {
+        pushed.push(id);
+        active.add(id);
+        peak = Math.max(peak, active.size);
+        if (id === 'A') {
+          await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+        } else if (id === 'B') {
+          cancel('A');
+          cancel('E');
+        }
+        await new Promise(resolve => setTimeout(resolve, 12));
+        active.delete(id);
+      }
+      if (action === 'pm') return id === 'C' ? 'Failure [TEST]' : 'Success';
+    },
+    async launch(deviceId) { launched.push(deviceId); }
+  });
+  assert.equal(peak, 2);
+  assert.deepEqual(pushed, ['A', 'B', 'C', 'D']);
+  assert.deepEqual(launched, ['B', 'D']);
+  assert.deepEqual(outcomes.map(item => item.deviceId), ['A', 'B', 'C', 'D', 'E']);
+  assert.deepEqual(outcomes.map(item => item.success), [false, true, false, true, false]);
+  assert.ok(outcomes[0].cancelled && outcomes[4].cancelled);
+  assert.equal(updates.filter(item => item.stage === 'cancelled').length, 2);
+  assert.equal(updates.filter(item => item.stage === 'done').length, 2);
+  assert.equal(cancel('B'), false);
+});
+
+test('retries do not install a replaced APK', async t => {
+  const apkPath = await fixture(t);
+  await assert.rejects(installApk({
+    apkPath, devices: ['one'], expectedFile: { size: 1, mtimeMs: 1 }
+  }, { send() {}, adb: () => assert.fail('must not push a different file') }), /已变化/);
+});

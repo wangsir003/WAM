@@ -140,3 +140,35 @@ test('installation freezes its selection, rejects concurrent runs and ignores la
   assert.match((await task).text, /已停止/);
   assert.match(runs.releaseResult.installMessage.text, /已停止/);
 });
+
+test('task progress is scoped to one run and retry targets only selected failures from it', async t => {
+  const { api, runs, project, result, build } = setup(t);
+  let listener;
+  let detached = 0;
+  api.onInstallProgress = fn => {
+    listener = fn;
+    return () => { detached++; };
+  };
+  const calls = [];
+  api.installApk = async (file, devices, auto, pkg, runId, concurrency, expectedFile) => {
+    calls.push({ file, devices, concurrency, expectedFile });
+    listener({ runId, file: { size: 100, mtimeMs: 42 } });
+    listener({ runId: 'obsolete', deviceId: 'b', stage: 'done' });
+    return devices.map(deviceId => ({
+      deviceId, success: deviceId !== 'b', launched: deviceId !== 'b', error: deviceId === 'b' ? 'failure' : undefined
+    }));
+  };
+  project.selectAllDevices();
+  runs.setConcurrency(2);
+  build.resolve(result);
+  await runs.start('debug');
+  const batch = runs.batches[0];
+  assert.deepEqual(batch.rows.map(r => r.stage), ['done', 'failed', 'done']);
+  project.clearSelectedDevices();
+  await runs.start('retry', { previous: batch, apk: batch.apk, retryIds: ['a', 'b'] });
+  assert.deepEqual(calls[1], { file: result.apkPath, devices: ['b'], concurrency: 2, expectedFile: { size: 100, mtimeMs: 42 } });
+  assert.equal(detached, 2);
+  project.selectProject(2);
+  await runs.start('retry', { previous: batch, apk: batch.apk, retryIds: ['b'] });
+  assert.equal(calls.length, 2);
+});

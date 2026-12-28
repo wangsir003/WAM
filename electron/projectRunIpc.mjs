@@ -13,13 +13,19 @@ export function registerProjectRunIpc({ ipcMain, findLatestApk, readAppInfo, lau
     return true;
   });
 
+  ipcMain.handle('stop-device-install', ({ sender }, runId, deviceId) => {
+    const job = jobs.get(sender);
+    return job?.runId === runId && !!job?.cancelDevice?.(deviceId);
+  });
+
   function handle(channel, source, label, execute) {
     ipcMain.handle(channel, async ({ sender }, input, runId) => {
       if (jobs.has(sender)) throw new Error('请等待当前运行任务结束');
       const controller = new AbortController();
       const { signal } = controller;
       const stop = () => controller.abort();
-      jobs.set(sender, { runId, controller });
+      const job = { runId, controller };
+      jobs.set(sender, job);
       sender.once('destroyed', stop);
       sender.once('did-start-loading', stop);
       const send = entry => {
@@ -29,6 +35,11 @@ export function registerProjectRunIpc({ ipcMain, findLatestApk, readAppInfo, lau
         const result = await execute(input, signal, entry => {
           // 允许最终的停止提示覆盖同一条传输进度。
           if (!signal.aborted || (entry.progressId && entry.type === 'warning')) send(entry);
+        }, {
+          registerCancel(cancel) { job.cancelDevice = cancel; },
+          progress(entry) {
+            if (!signal.aborted && !sender.isDestroyed()) sender.send('install-progress', { runId, ...entry });
+          }
         });
         signal.throwIfAborted();
         return result;
@@ -68,6 +79,6 @@ export function registerProjectRunIpc({ ipcMain, findLatestApk, readAppInfo, lau
     return { success: true, ...result };
   });
 
-  handle('install-apk', 'apk', '安装任务', (options, signal, send) =>
-    installApk(options, { readAppInfo, launch, send, signal }));
+  handle('install-apk', 'apk', '安装任务', (options, signal, send, controls) =>
+    installApk(options, { readAppInfo, launch, send, signal, ...controls }));
 }

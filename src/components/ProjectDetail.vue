@@ -17,6 +17,8 @@
       </button>
 
       <div class="ws-actions shortcuts">
+        <a-button type="text" class="install-center" title="安装任务与并发设置" aria-label="安装任务"
+          :icon="h(UnorderedListOutlined)" @click="showTasks = true">任务</a-button>
         <a-button type="text" class="tree-view-btn" title="查看类结构" aria-label="查看类结构"
           :disabled="!project || project.isApkOnly" :icon="h(ApartmentOutlined)" @click="openClassTree" />
         <a-button type="text" class="git-view-btn" title="Git 更改、提交树和终端"
@@ -50,7 +52,7 @@
           </a-button>
           <template #overlay>
             <a-menu @click="performAppOperation($event.key)">
-              <a-menu-item key="clear" :disabled="!canManage"><ClearOutlined /> 清理缓存</a-menu-item>
+              <a-menu-item key="clear" danger :disabled="!canManage"><ClearOutlined /> 清除应用数据</a-menu-item>
               <a-menu-item key="stop" :disabled="!canManage"><CloseCircleOutlined /> 强杀应用</a-menu-item>
               <a-menu-divider />
               <a-menu-item key="uninstall" danger :disabled="!canManage"><DeleteOutlined /> 卸载应用</a-menu-item>
@@ -60,11 +62,12 @@
       </div>
     </div>
 
-    <div v-if="run.active" class="run-status" role="status">
+    <InstallTasks v-if="showTasks" :light="light" @close="showTasks = false" />
+    <button v-if="run.active" class="run-status" title="查看安装任务" @click="showTasks = true">
       <LoadingOutlined />
       <span class="ws-truncate" :title="run.active.title">{{ run.active.title }}</span>
-      <span>{{ run.status }}</span>
-    </div>
+      <span>{{ run.status }} ›</span>
+    </button>
     <div v-if="capture" class="capture-state">
       <span class="ws-dot"></span>
       <span class="ws-truncate" :title="capture.savePath">{{ capture.starting ? '准备抓取' : '正在抓取' }} · {{ capture.packageName }} · {{ capture.deviceId }}</span>
@@ -82,12 +85,12 @@
 </template>
 
 <script setup>
-import { ref, computed, h } from 'vue';
+import { ref, computed, h, defineAsyncComponent } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import {
   UploadOutlined, CopyOutlined, FolderOpenOutlined, BranchesOutlined, ClearOutlined, CloseCircleOutlined,
   DeleteOutlined, DownOutlined, FileTextOutlined, ApartmentOutlined, PlayCircleOutlined, AndroidFilled,
-  CaretRightFilled, LoadingOutlined
+  CaretRightFilled, LoadingOutlined, UnorderedListOutlined
 } from '@ant-design/icons-vue';
 import RunStopButton from './RunStopButton.vue';
 import { useProjectRun } from '@/stores/projectRun';
@@ -95,6 +98,9 @@ import { useDeviceLogs } from '@/stores/deviceLogs';
 import { useProjectStore } from '@/stores/project';
 import { projectTitle } from '@/utils/projectNavigation';
 
+defineProps({ light: Boolean });
+const InstallTasks = defineAsyncComponent(() => import('./InstallTasks.vue'));
+const showTasks = ref(false);
 const projectStore = useProjectStore();
 const run = useProjectRun();
 const launching = ref(false);
@@ -181,40 +187,30 @@ async function launchApp() {
 
 // 应用管理操作
 function performAppOperation(operation) {
-  const operationNames = {
-    clear: '清理缓存',
-    stop: '强杀应用',
-    uninstall: '卸载应用'
-  };
-
-  const confirmOperation = () => {
-    Modal.confirm({
-      title: `确认${operationNames[operation]}`,
-      content: `确定要对选中的 ${projectStore.selectedDevices.length} 个设备执行"${operationNames[operation]}"操作吗？`,
-      okText: '确认',
-      cancelText: '取消',
-      onOk: async () => {
-        try {
-          const results = await window.electronAPI.appOperation(
-            operation,
-            project.value.packageName,
-            [...projectStore.selectedDevices] // 转换为普通数组
-          );
-
-          const successCount = results.filter(r => r.success).length;
-          message.success(`操作完成，${successCount} 个设备成功`);
-        } catch (error) {
-          message.error('操作失败: ' + error.message);
-        }
+  if (!canManage.value) return;
+  const label = { clear: '清除应用数据', stop: '强杀应用', uninstall: '卸载应用' }[operation];
+  const packageName = project.value.packageName;
+  const devices = [...projectStore.selectedDevices];
+  const destructive = operation !== 'stop';
+  Modal.confirm({
+    title: `确认${label}？`,
+    content: h('div', { style: 'overflow-wrap:anywhere' }, [
+      h('p', packageName),
+      h('p', `${devices.length} 台设备 · ${devices.join('、')}`),
+      destructive && h('strong', '应用数据、配置和登录状态将被删除，无法撤销。')
+    ]),
+    okText: label, okType: destructive ? 'danger' : 'primary', cancelText: '取消',
+    async onOk() {
+      try {
+        const results = await window.electronAPI.appOperation(operation, packageName, devices);
+        const failed = results.filter(row => !row.success);
+        if (failed.length) message.warning(`${label}失败：${failed.map(row => row.deviceId).join('、')}`);
+        else message.success(`${devices.length} 台设备已${label}`);
+      } catch (error) {
+        message.error('操作失败：' + error.message);
       }
-    });
-  };
-
-  if (operation === 'uninstall') {
-    confirmOperation();
-  } else {
-    confirmOperation();
-  }
+    }
+  });
 }
 
 // 停止应用（不需要二次确认）
@@ -497,6 +493,7 @@ function openGitPanel() {
 .run-group .icon-stop-button { width: 34px; }
 .run-actions .run-stop { min-width: 118px; }
 .run-status {
+  width: 100%; background: transparent; border: 0; cursor: pointer;
   display: flex; align-items: center; gap: 8px; padding: 8px var(--ws-pad);
   border-top: 1px solid var(--ws-line); font-size: 12px; color: var(--ws-accent);
 }

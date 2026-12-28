@@ -12,6 +12,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 设备管理
   getAdbDevices: () => ipcRenderer.invoke('get-adb-devices'),
+  deviceBrowser: request => ipcRenderer.invoke('device-browser', request),
+  deviceDiagnostics: request => ipcRenderer.invoke('device-diagnostics', request),
+  devicePerformance: request => ipcRenderer.invoke('device-performance', request),
+  foregroundPage: request => ipcRenderer.invoke('foreground-page', request),
   runAdbCommand: request => ipcRenderer.invoke('adb-command-run', request),
   stopAdbCommand: () => ipcRenderer.invoke('adb-command-stop'),
 
@@ -39,8 +43,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   buildProject: (projectPath, runId) => ipcRenderer.invoke('build-project', projectPath, runId),
   getReleaseProject: (projectPath, refresh = false) => ipcRenderer.invoke('get-release-project', projectPath, refresh),
   buildRelease: (projectPath, runId) => ipcRenderer.invoke('build-release', projectPath, runId),
-  installApk: (apkPath, devices, autoLaunch, packageName, runId) =>
-    ipcRenderer.invoke('install-apk', { apkPath, devices, autoLaunch, packageName }, runId),
+  installApk: (apkPath, devices, autoLaunch, packageName, runId, concurrency, expectedFile) =>
+    ipcRenderer.invoke('install-apk', { apkPath, devices, autoLaunch, packageName, concurrency, expectedFile }, runId),
+  stopDeviceInstall: (runId, deviceId) => ipcRenderer.invoke('stop-device-install', runId, deviceId),
+  onInstallProgress: callback => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('install-progress', listener);
+    return () => ipcRenderer.removeListener('install-progress', listener);
+  },
   stopProjectRun: runId => ipcRenderer.invoke('stop-project-run', runId),
 
   // 应用操作
