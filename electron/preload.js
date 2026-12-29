@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   detectProjectType: (projectPath, projectInfo) => ipcRenderer.invoke('detect-project-type', projectPath, projectInfo),
 
   // 设备管理
+  robotNotes: (action, input) => ipcRenderer.invoke('robot-notes', action, input),
   getAdbDevices: () => ipcRenderer.invoke('get-adb-devices'),
   deviceBrowser: request => ipcRenderer.invoke('device-browser', request),
   deviceDiagnostics: request => ipcRenderer.invoke('device-diagnostics', request),

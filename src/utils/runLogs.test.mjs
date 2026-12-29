@@ -101,6 +101,28 @@ test('APK progress in place is isolated per device and remains bounded when olde
   assert.equal(buffer.snapshot().removed, 2);
 });
 
+test('a reading snapshot keeps the same match when the live buffer rolls over, including a large batch', () => {
+  const buffer = createLogBuffer(3);
+  const write = data => buffer.append({ logcatId: 'live', data });
+  write('before\ntarget\nafter\n');
+  const reading = buffer.snapshot();
+  const search = () => selectLogRows(reading.rows, { query: 'target' }).matches;
+  const match = search();
+  assert.equal(match[0].line, 2);
+  write('new\n');
+  write('a\nb\nc\nd\ne\nf\n');
+  assert.equal(buffer.lastId - reading.lastId, 7);
+  assert.equal(buffer.size, 3);
+  assert.deepEqual(search(), match);
+  assert.deepEqual(reading.rows.map(row => row.content), ['before', 'target', 'after']);
+  assert.deepEqual(buffer.snapshot().rows.map(row => row.content), ['d', 'e', 'f']);
+  buffer.clear();
+  const cleared = buffer.snapshot();
+  assert.equal(buffer.size, 0);
+  write('first after clear');
+  assert.equal(buffer.lastId - cleared.lastId, 1);
+});
+
 test('large batches, long lines and frequent matches are bounded', () => {
   const buffer = createLogBuffer(200);
   buffer.append({ type: 'stdout', data: Array.from({ length: 25000 }, (_, i) => 'row ' + i).join('\n') });

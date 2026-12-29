@@ -19,6 +19,16 @@ export function validWifiPort(port) {
   return /^\d{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
 }
 
+// 输入框使用纯 IP，ADB 设备列表使用 IP:端口。仅按路由表中的安卓板地址识别。
+export function createRobotNumberLookup(routes) {
+  const numbers = new Map(routes.map(route => [route.androidIp, route.branchNumber]));
+  return address => {
+    const [ip, port, extra] = address.split(':');
+    if (extra !== undefined || (port !== undefined && !validWifiPort(port))) return;
+    return numbers.get(ip);
+  };
+}
+
 // 主进程 4.5 秒超时，单连和多连都在 5 秒内释放本次请求。
 export async function connectWifiWithTimeout(address, connect = window.electronAPI.adbConnectWifi, timeoutMs = 4900) {
   let timer;

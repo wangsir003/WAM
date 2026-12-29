@@ -84,7 +84,7 @@
       <div class="ws-actions log-controls">
         <a-select v-model:value="selectedLogcatDevice" placeholder="选择监控设备" :disabled="!!monitor"
           :dropdown-match-select-width="false" aria-label="选择监控设备">
-          <a-select-option v-for="device in projectStore.devices" :key="device.id" :value="device.id">
+          <a-select-option v-for="device in projectStore.onlineDevices" :key="device.id" :value="device.id">
             {{ device.model }} ({{ device.id }})
           </a-select-option>
         </a-select>
@@ -139,7 +139,7 @@ watch(monitor, session => {
   if (session) selectedLogcatDevice.value = session.deviceId;
 }, { immediate: true });
 
-watch(() => [projectStore.devices, projectStore.selectedDevices.slice(), monitor.value], ([devices, selected, active]) => {
+watch(() => [projectStore.onlineDevices, projectStore.selectedDevices.slice(), monitor.value], ([devices, selected, active]) => {
   if (active || devices.some(device => device.id === selectedLogcatDevice.value)) return;
   selectedLogcatDevice.value = devices.find(device => selected.includes(device.id))?.id
     ?? (devices.length === 1 ? devices[0].id : undefined);

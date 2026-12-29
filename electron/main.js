@@ -5,6 +5,7 @@ import { createClaudeLauncher } from './claudeLaunch.mjs';
 import { readFile, readdir, stat, writeFile, mkdir, unlink, access } from 'fs/promises';
 import { createLogSessions } from './logSessions.mjs';
 import { registerAdbCommandIpc } from './adbCommandIpc.mjs';
+import { createAdbDeviceList } from './adbDevices.mjs';
 import { scanClassSources, readClassSource } from './classSources.mjs';
 import { join, basename, dirname, isAbsolute, relative } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
@@ -25,6 +26,7 @@ import { registerDeviceDiagnosticsIpc } from './deviceDiagnostics.mjs';
 import { registerDevicePageIpc, readPage } from './devicePage.mjs';
 import { registerProjectRunIpc } from './projectRunIpc.mjs';
 import { registerRobotSetupIpc } from './robotSetupIpc.mjs';
+import { registerRobotNotesIpc } from './robotNotesIpc.mjs';
 import { registerProjectTerminal } from './projectTerminal.mjs';
 import {
   buildScanTargets,
@@ -59,6 +61,7 @@ const __dirname = dirname(__filename);
 
 let mainWindow = null;
 const logSessions = createLogSessions();
+registerRobotNotesIpc({ app, ipcMain, dialog, BrowserWindow, safeStorage });
 registerDeviceBrowserIpc({ ipcMain, dialog, BrowserWindow, launch: launchInstalledApp });
 registerDevicePerformanceIpc({ ipcMain, dialog, BrowserWindow });
 registerDeviceDiagnosticsIpc({ ipcMain, dialog, BrowserWindow });
@@ -443,29 +446,14 @@ ipcMain.handle('detect-project-type', async (event, projectPath, projectInfo = {
 });
 
 // 4. 获取 ADB 设备列表
+const listAdbDevices = createAdbDeviceList();
 ipcMain.handle('get-adb-devices', async () => {
   try {
-    const output = await executeCommand('adb', ['devices', '-l']);
-    const devices = parseAdbDevices(output);
-
-    // 异步获取每个设备的电池信息
-    const devicesWithBattery = await Promise.all(
-      devices.map(async (device) => {
-        const battery = await getDeviceBattery(device.id);
-        return {
-          ...device,
-          battery: battery.level,
-          isCharging: battery.isCharging
-        };
-      })
-    );
-
-    return { success: true, devices: devicesWithBattery };
+    return { success: true, devices: await listAdbDevices() };
   } catch (error) {
-    return {
-      success: false,
-      error: 'ADB 未找到或未正确配置。请确保 Android SDK 已安装并配置环境变量。'
-    };
+    const reason = error.code === 'ENOENT' ? '未找到 ADB，请检查环境配置'
+      : error.killed ? 'ADB 检测超时' : '无法读取 ADB 设备列表';
+    return { success: false, error: reason };
   }
 });
 
@@ -622,55 +610,6 @@ function executeCommandWithTimeout(command, args, timeout, signal) {
   });
 }
 
-// 解析 ADB 设备列表
-function parseAdbDevices(output) {
-  const lines = output.split('\n').slice(1); // 跳过第一行 "List of devices attached"
-  const devices = [];
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('*')) continue;
-
-    const parts = trimmed.split(/\s+/);
-    if (parts.length >= 2 && parts[1] === 'device') {
-      const id = parts[0];
-      const modelMatch = trimmed.match(/model:(\S+)/);
-      const model = modelMatch ? modelMatch[1] : 'Unknown';
-
-      devices.push({
-        id,
-        model,
-        status: 'online',
-        battery: null // 将异步获取电池信息
-      });
-    }
-  }
-
-  return devices;
-}
-
-// 获取设备电池信息
-async function getDeviceBattery(deviceId) {
-  try {
-    const output = await executeCommand('adb', ['-s', deviceId, 'shell', 'dumpsys', 'battery']);
-
-    // 解析电池电量
-    const levelMatch = output.match(/level:\s*(\d+)/);
-    const level = levelMatch ? parseInt(levelMatch[1]) : null;
-
-    // 解析充电状态
-    const statusMatch = output.match(/status:\s*(\d+)/);
-    const isCharging = statusMatch && parseInt(statusMatch[1]) === 2; // 2 = Charging
-
-    return {
-      level,
-      isCharging
-    };
-  } catch (error) {
-    console.log(`获取设备 ${deviceId} 电池信息失败:`, error.message);
-    return { level: null, isCharging: false };
-  }
-}
 
 // 提取包名
 async function extractPackageName(projectPath) {
@@ -2221,7 +2160,8 @@ ipcMain.handle('disconnect-wifi-adb', async (event, wifiAddress) => {
     }
 
     // 断开 ADB WiFi 连接
-    await executeCommand('adb', ['disconnect', wifiAddress]);
+    const result = await executeCommandWithTimeout('adb', ['disconnect', wifiAddress], 5000);
+    if (!result.success) throw new Error(result.output.trim() || '断开无线设备失败');
 
     mainWindow.webContents.send('log-output', {
       type: 'info',

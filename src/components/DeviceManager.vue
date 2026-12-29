@@ -3,7 +3,11 @@
     <header class="ws-header">
       <h2 class="ws-heading">
         <MobileOutlined />设备管理
-        <span class="ws-status" :class="{ success: onlineCount }"><i class="ws-dot" />{{ onlineCount }} 台在线</span>
+        <span class="ws-status" :class="deviceRefresh.error ? 'warning' : onlineCount ? 'success' : ''"
+          :title="checkHint" role="status">
+          <i class="ws-dot" />{{ deviceRefresh.error ? '状态待确认' : onlineCount + ' 台在线' }}
+        </span>
+        <span class="refresh-interval" :title="checkHint">每 {{ DEVICE_REFRESH_MS / 1000 }} 秒检测</span>
       </h2>
       <div class="ws-actions">
         <a-button size="small" class="adb-trigger" :icon="h(CodeOutlined)" title="搜索并执行 ADB 指令"
@@ -13,7 +17,7 @@
           <a-radio-button value="qtscrcpy">QtScrcpy</a-radio-button>
         </a-radio-group>
         <a-button size="small" type="text" :icon="h(ReloadOutlined)" :loading="refreshing" @click="refreshDevices()"
-          title="刷新设备列表" aria-label="刷新设备列表"><span class="refresh-label">刷新</span></a-button>
+          :title="checkHint" aria-label="刷新设备列表"><span class="refresh-label">刷新</span></a-button>
       </div>
     </header>
 
@@ -76,6 +80,10 @@
               :disabled="connecting"
               @keydown="handleIpKeydown($event, 5)"
             />
+            <button type="button" title="清空 IP 和对应序号，保留端口" aria-label="清空 IP 地址"
+              class="clear-address" :disabled="connecting || !(ip1 || ip2 || ip3 || ip4)" @click.stop="clearAddress">
+              <CloseCircleFilled />
+            </button>
           </div>
           <a-button
             type="primary"
@@ -85,132 +93,29 @@
             连接
           </a-button>
         </div>
-        <!-- 序号选择器 -->
-        <div class="branch-selector-wrapper">
-          <a-popover
-            v-model:open="branchSelectorVisible"
-            trigger="click"
-            placement="bottomLeft"
-            overlayClassName="branch-selector-popover"
-          >
-            <template #content>
-              <div class="branch-selector-panel">
-                <div class="branch-panel-header">
-                  <NumberOutlined style="color: #1890ff; font-size: 16px;" />
-                  <span>选择机器人序号</span>
-                  <a-button size="small" class="multi-trigger" :icon="h(WifiOutlined)"
-                    @click="openMultiConnect">多选连接</a-button>
-                </div>
-
-                <div class="branch-input-section">
-                  <a-input
-                    v-model:value="branchNumber"
-                    type="number"
-                    placeholder="输入序号 0-999"
-                    size="small"
-                    style="width: 100%;"
-                    @pressEnter="fillBranch(branchNumber, true)"
-                  >
-                    <template #suffix>
-                      <a-button
-                        v-if="branchNumber !== ''"
-                        type="link"
-                        size="small"
-                        @click="fillBranch(branchNumber, true)"
-                      >
-                        填充
-                      </a-button>
-                    </template>
-                  </a-input>
-                </div>
-
-                <a-divider style="margin: 8px 0;">快速选择</a-divider>
-
-                <RobotNumberGrid compact :selected="singleSelection"
-                  @select="fillBranch" @confirm="branchSelectorVisible = false" />
-
-                <div v-if="currentBranchInfo?.androidIp" class="branch-result-preview">
-                  <div class="branch-result-header">
-                    <strong>序号 {{ branchNumber }} 设备IP信息</strong>
-                  </div>
-                  <div class="branch-ip-grid">
-                    <div class="branch-ip-item" @click="currentBranchInfo?.gateway && copyToClipboard(currentBranchInfo.gateway)">
-                      <span class="ip-label">网关/路由器</span>
-                      <span class="ip-value">{{ currentBranchInfo?.gateway || '-' }}</span>
-                      <a-button
-                        v-if="currentBranchInfo?.gateway"
-                        type="text"
-                        size="small"
-                        class="ip-action-icon"
-                        :icon="h(ExportOutlined)"
-                        @click.stop="openInBrowser(`http://${currentBranchInfo.gateway}`)"
-                        title="在浏览器中打开"
-                      />
-                    </div>
-                    <div class="branch-ip-item" @click="currentBranchInfo?.chassisIp && copyToClipboard(currentBranchInfo.chassisIp)">
-                      <span class="ip-label">底盘IP</span>
-                      <span class="ip-value">{{ currentBranchInfo?.chassisIp || '-' }}</span>
-                      <a-button
-                        v-if="currentBranchInfo?.chassisIp"
-                        type="text"
-                        size="small"
-                        class="ip-action-icon"
-                        :icon="h(ExportOutlined)"
-                        @click.stop="openInBrowser(`http://${currentBranchInfo.chassisIp}:1448`)"
-                        title="在浏览器中打开"
-                      />
-                    </div>
-                    <div class="branch-ip-item" @click="currentBranchInfo?.computeIp && copyToClipboard(currentBranchInfo.computeIp)">
-                      <span class="ip-label">算力板IP</span>
-                      <span class="ip-value">{{ currentBranchInfo?.computeIp || '-' }}</span>
-                    </div>
-                    <div class="branch-ip-item" @click="currentBranchInfo?.cameraIp && copyToClipboard(currentBranchInfo.cameraIp)">
-                      <span class="ip-label">摄像头IP</span>
-                      <span class="ip-value">{{ currentBranchInfo?.cameraIp || '-' }}</span>
-                      <a-button
-                        v-if="currentBranchInfo?.cameraIp"
-                        type="text"
-                        size="small"
-                        class="ip-action-icon"
-                        :icon="h(ExportOutlined)"
-                        @click.stop="openInBrowser(`http://${currentBranchInfo.cameraIp}`)"
-                        title="在浏览器中打开"
-                      />
-                    </div>
-                    <div class="branch-ip-item highlight" @click="currentBranchInfo?.androidIp && copyToClipboard(currentBranchInfo.androidIp)">
-                      <span class="ip-label">安卓板IP</span>
-                      <span class="ip-value">{{ currentBranchInfo?.androidIp || '-' }}</span>
-                      <a-button
-                        v-if="currentBranchInfo?.androidIp"
-                        type="text"
-                        size="small"
-                        class="ip-action-icon"
-                        :icon="h(ArrowRightOutlined)"
-                        @click.stop="fillBranch(branchNumber, true)"
-                        title="填充到连接输入框"
-                      />
-                    </div>
-                    <div class="branch-ip-item" @click="currentBranchInfo?.cidr && copyToClipboard(currentBranchInfo.cidr)">
-                      <span class="ip-label">网段CIDR</span>
-                      <span class="ip-value">{{ currentBranchInfo?.cidr || '-' }}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </template>
-
-            <a-button title="选择机器人序号">
-              {{ branchNumber !== '' ? `序号 ${branchNumber}` : '序号' }}<DownOutlined />
-            </a-button>
-          </a-popover>
-        </div>
+        <RobotPicker :number="branchNumber" :routes="routesByNumber" @select="fillBranch"
+          @multi="multiConnectOpen = true" @edit="editingNumber = $event" @backup="backupOpen = true" />
         <a-button :loading="scanning" @click="scanDevices" :icon="h(ScanOutlined)" title="扫描设备">扫描</a-button>
       </div>
+      <button v-if="branchNote" type="button" class="connection-note" :title="branchNote"
+        @click="editingNumber = branchNumber">
+        <TagOutlined /><strong>内部 {{ branchNumber }}号</strong>
+        <span class="ws-truncate">{{ branchNote }}</span><EditOutlined />
+      </button>
       <div v-if="scannedDevices.length" class="scanned-devices ws-actions">
         <a-button v-for="device in scannedDevices" :key="device.address" size="small" class="device-tag"
           :disabled="connecting" @click="connectAddress(device.address)">
           <ThunderboltOutlined /> {{ device.address }}
         </a-button>
+      </div>
+      <div v-if="deviceRefresh.error" role="status" class="device-notice warning">
+        <ExclamationCircleOutlined />
+        <span>{{ deviceRefresh.error }}{{ deviceRefresh.checkedAt ? '，保留上次检测结果' : '' }}，将自动重试</span>
+      </div>
+      <div v-if="lostLabels.length" role="status" class="device-notice error">
+        <DisconnectOutlined /><strong>{{ lostLabels.length > 1 ? lostLabels.length + ' 台已断开' : '已断开' }}</strong>
+        <span class="ws-truncate" :title="lostLabels.join('\n')">{{ lostLabels.join('、') }}</span>
+        <button type="button" aria-label="关闭断开提醒" title="关闭断开提醒" @click="deviceRefresh.dismiss()"><CloseOutlined /></button>
       </div>
 
       <div v-if="!projectStore.devices.length" class="no-devices">
@@ -220,33 +125,40 @@
       </div>
       <template v-else>
         <div class="device-grid">
-          <div v-for="device in projectStore.devices" :key="device.id"
-            :class="['device-card', { selected: isDeviceSelected(device.id) }]" @click="projectStore.toggleDevice(device.id)">
-            <a-checkbox :checked="isDeviceSelected(device.id)" :aria-label="'选择 ' + getDeviceDisplayName(device)"
-              @click.stop :disabled="device.status && device.status !== 'online'" @change="projectStore.toggleDevice(device.id)" />
+          <div v-for="{ device, robotNumber } in deviceRows" :key="device.id"
+            :class="['device-card', { selected: isDeviceSelected(device.id), unavailable: !isOnline(device) }]" @click="projectStore.toggleDevice(device.id)">
+            <a-checkbox :checked="isDeviceSelected(device.id)"
+              :aria-label="'选择 ' + (robotNumber != null ? robotNumber + '号 ' : '') + getDeviceDisplayName(device)"
+              @click.stop :disabled="!isOnline(device)" @change="projectStore.toggleDevice(device.id)" />
             <div class="device-info">
               <div class="device-name">
+                <button v-if="robotNumber != null" type="button" class="robot-number" title="编辑交付备注"
+                  :aria-label="'编辑内部 ' + robotNumber + '号备注'" @click.stop="editingNumber = robotNumber">{{ robotNumber }}号</button>
                 <strong class="ws-truncate" :title="getDeviceDisplayName(device)">{{ getDeviceDisplayName(device) }}</strong>
                 <a-button type="text" size="small" :icon="h(EditOutlined)" title="自定义设备名称" aria-label="自定义设备名称" @click.stop="showEditNameModal(device)" />
                 <span v-if="device.battery != null" class="battery" :class="getBatteryColor(device.battery)">
                   <ThunderboltFilled v-if="device.isCharging" title="充电中" />
                   <span v-else class="battery-icon"><i :style="{width: device.battery + '%'}" /></span>{{ device.battery }}%
                 </span>
-                <span v-if="device.status !== 'online'" class="ws-status" :class="getStatusColor(device.status)">
+                <span v-if="!isOnline(device)" class="ws-status" :class="getStatusColor(device.status)">
                   <i class="ws-dot" />{{ statusLabels[device.status] || device.status }}
                 </span>
               </div>
+              <button v-if="robotNumber != null && noteStore.notes[robotNumber]" type="button"
+                class="device-note ws-truncate" :title="noteStore.notes[robotNumber]" @click.stop="editingNumber = robotNumber">
+                {{ noteStore.notes[robotNumber] }} <EditOutlined />
+              </button>
               <div class="device-id">
                 <WifiOutlined v-if="isWifiDevice(device.id)" /><UsbOutlined v-else />
                 <span class="ws-truncate" :title="device.id">{{ device.id }}</span>
               </div>
             </div>
             <div class="ws-actions device-tools">
-              <a-button size="small" type="text" title="实时识别当前页面与结构" aria-label="页面结构" :icon="h(ApartmentOutlined)" @click.stop="openTool(device, 'page')"><span>结构</span></a-button>
-              <a-button size="small" title="投屏" aria-label="投屏" :icon="h(DesktopOutlined)" :loading="scrcpyLoading[device.id]" @click.stop="handleScrcpy(device.id)"><span>投屏</span></a-button>
+              <a-button size="small" type="text" title="实时识别当前页面与结构" aria-label="页面结构" :disabled="!isOnline(device)" :icon="h(ApartmentOutlined)" @click.stop="openTool(device, 'page')"><span>结构</span></a-button>
+              <a-button size="small" title="投屏" aria-label="投屏" :disabled="!isOnline(device)" :icon="h(DesktopOutlined)" :loading="scrcpyLoading[device.id]" @click.stop="handleScrcpy(device.id)"><span>投屏</span></a-button>
               <a-dropdown placement="bottomRight" :trigger="['click']">
                 <a-button type="text" size="small" class="tools-trigger" title="设备工具与诊断" aria-label="设备工具与诊断"
-                  :disabled="device.status && device.status !== 'online'" @click.stop>工具 <DownOutlined /></a-button>
+                  :disabled="!isOnline(device)" @click.stop>工具 <DownOutlined /></a-button>
                 <template #overlay>
                   <a-menu @click="openTool(device, $event.key)">
                     <a-menu-item key="files"><FolderOpenOutlined /> 文件管理</a-menu-item>
@@ -275,6 +187,9 @@
       </template>
     </div>
     <AdbCommandLibrary v-if="adbLibraryOpen" v-model:open="adbLibraryOpen" />
+    <RobotNoteEditor v-if="editingNumber != null" :number="editingNumber" :ip="routesByNumber.get(editingNumber).androidIp"
+      @close="editingNumber = null" />
+    <RobotNoteBackup v-if="backupOpen" @close="backupOpen = false" />
     <RobotMultiConnect v-model:open="multiConnectOpen" v-model:port="port"
       :routes="routesByNumber" :refresh-devices="refreshDevices" />
 
@@ -309,8 +224,8 @@
 import { ref, h, reactive, computed, onMounted, onBeforeUnmount, defineAsyncComponent } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import {
-  ReloadOutlined,
-  MobileOutlined, CameraOutlined, UsbOutlined, DownOutlined, CodeOutlined,
+  ReloadOutlined, CloseOutlined, ExclamationCircleOutlined,
+  MobileOutlined, CameraOutlined, UsbOutlined, DownOutlined, CodeOutlined, CloseCircleFilled, TagOutlined,
   DesktopOutlined,
   WifiOutlined,
   ThunderboltFilled,
@@ -319,22 +234,29 @@ import {
   FolderOpenOutlined, AppstoreOutlined, DashboardOutlined, BugOutlined, FileZipOutlined,
   EditOutlined,
   DisconnectOutlined,
-  ScanOutlined,
-  NumberOutlined,
-  ExportOutlined,
-  ArrowRightOutlined
+  ScanOutlined
 } from '@ant-design/icons-vue';
-import { useProjectStore } from '@/stores/project';
-import RobotNumberGrid from './RobotNumberGrid.vue';
+import { useProjectStore, isOnline } from '@/stores/project';
+import { DEVICE_REFRESH_MS, useDeviceRefresh } from '@/stores/deviceRefresh';
+import RobotPicker from './RobotPicker.vue';
+import { useRobotNotes } from '@/stores/robotNotes';
 import RobotMultiConnect from './RobotMultiConnect.vue';
-import { connectWifiWithTimeout, validWifiPort } from '@/utils/robotConnections';
+import { connectWifiWithTimeout, createRobotNumberLookup, validWifiPort } from '@/utils/robotConnections';
 import routingTable from '@/assets/routing-table.json';
 
 const projectStore = useProjectStore();
+const RobotNoteEditor = defineAsyncComponent(() => import('./RobotNoteEditor.vue'));
+const RobotNoteBackup = defineAsyncComponent(() => import('./RobotNoteBackup.vue'));
 const AdbCommandLibrary = defineAsyncComponent(() => import('./AdbCommandLibrary.vue'));
 const adbLibraryOpen = ref(false);
 const statusLabels = { online: '在线', offline: '离线', unauthorized: '未授权' };
-const onlineCount = computed(() => projectStore.devices.filter(device => !device.status || device.status === 'online').length);
+const deviceRefresh = useDeviceRefresh();
+const onlineCount = computed(() => projectStore.onlineDevices.length);
+const checkHint = computed(() => {
+  const last = deviceRefresh.checkedAt;
+  return '每 ' + DEVICE_REFRESH_MS / 1000 + ' 秒自动检测 USB 和 Wi-Fi' +
+    (last ? ' · 上次成功 ' + new Date(last).toLocaleTimeString('zh-CN', { hour12: false }) : '');
+});
 const refreshing = ref(false);
 const scrcpyLoading = reactive({});
 const emit = defineEmits(['tools']);
@@ -357,59 +279,34 @@ const scannedDevices = ref([]);
 
 // 序号与IP映射相关
 const routesByNumber = new Map(routingTable.map(route => [route.branchNumber, route]));
-const branchNumber = ref('');
-const branchSelectorVisible = ref(false);
+const robotNumberFor = createRobotNumberLookup(routingTable);
+const deviceRows = computed(() => projectStore.devices.map(device => ({
+  device, robotNumber: robotNumberFor(device.id)
+})));
+const branchNumber = computed(() => robotNumberFor([ip1.value, ip2.value, ip3.value, ip4.value].join('.')) ?? '');
+const noteStore = useRobotNotes();
+const branchNote = computed(() => noteStore.notes[branchNumber.value]);
+const lostLabels = computed(() => deviceRefresh.disconnected.map(device => {
+  const number = robotNumberFor(device.id);
+  const name = number == null ? getDeviceDisplayName(device)
+    : [number + '号', noteStore.notes[number]].filter(Boolean).join(' · ');
+  const kind = isWifiDevice(device.id) ? 'Wi-Fi' : 'USB';
+  return kind + ' ' + (name && name !== device.id ? name + ' · ' : '') + device.id;
+}));
+const editingNumber = ref(null);
+const backupOpen = ref(false);
 const multiConnectOpen = defineModel('multiConnectOpen', { type: Boolean, default: false });
-const currentBranchInfo = computed(() => /^\d{1,3}$/.test(branchNumber.value)
-  ? routesByNumber.get(Number(branchNumber.value)) : null);
-const singleSelection = computed(() => new Set(currentBranchInfo.value ? [currentBranchInfo.value.branchNumber] : []));
 
-function openMultiConnect() {
-  branchSelectorVisible.value = false;
-  multiConnectOpen.value = true;
-}
-
-// 单击时可继续查看 IP 信息，双击或回车时关闭选择器。
-function fillBranch(number, close = false) {
-  branchNumber.value = number;
-  const ip = currentBranchInfo.value?.androidIp;
-  if (!ip) {
-    message.warning('请输入 0–999 之间的机器人序号');
-    return;
-  }
+function fillBranch(number) {
+  const ip = routesByNumber.get(number)?.androidIp;
+  if (!ip) return;
   [ip1.value, ip2.value, ip3.value, ip4.value] = ip.split('.');
-  message.success({ key: 'fill-branch', content: `已填充序号 ${number} 的 IP 地址：${ip}` });
-  if (close) branchSelectorVisible.value = false;
+  message.success({ key: 'fill-branch', content: `已填充内部 ${number}号的 IP 地址：${ip}` });
 }
 
-// 在浏览器中打开URL
-function openInBrowser(url) {
-  if (window.electronAPI?.openUrl) {
-    window.electronAPI.openUrl(url).then(result => {
-      if (result.success) {
-        message.success('已在浏览器中打开');
-      } else {
-        message.error('打开浏览器失败: ' + result.error);
-      }
-    }).catch(error => {
-      message.error('操作失败: ' + error.message);
-    });
-  } else {
-    message.error('当前环境不支持打开外部链接');
-  }
-}
-
-// 从IP逆推序号
-function detectBranchFromIp() {
-  if (ip1.value && ip2.value && ip3.value && ip4.value) {
-    const fullIp = `${ip1.value}.${ip2.value}.${ip3.value}.${ip4.value}`;
-    const branch = routingTable.find(item => item.androidIp === fullIp);
-    if (branch) {
-      branchNumber.value = branch.branchNumber;
-    } else {
-      branchNumber.value = '';
-    }
-  }
+function clearAddress() {
+  ip1.value = ip2.value = ip3.value = ip4.value = '';
+  ip1Ref.value?.focus();
 }
 
 function addScannedDevice(device) {
@@ -418,10 +315,12 @@ function addScannedDevice(device) {
 }
 
 onMounted(() => {
+  deviceRefresh.start();
   window.electronAPI.onAdbDeviceFound(addScannedDevice);
 });
 
 onBeforeUnmount(() => {
+  deviceRefresh.stop();
   window.electronAPI.removeAdbDeviceFoundListener();
 });
 
@@ -509,9 +408,9 @@ function cancelEditName() {
   customDeviceName.value = '';
 }
 
-// 判断是否为 WiFi 设备（IP地址格式）
+// 除 IP 直连外，Android 无线调试也可能返回主机名或 mDNS 服务名。
 function isWifiDevice(deviceId) {
-  return /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d+$/.test(deviceId);
+  return /:\d+$/.test(deviceId) || deviceId.includes('_adb-tls-');
 }
 
 // 计算属性：是否有 WiFi 设备
@@ -573,7 +472,7 @@ async function connectAddress(address) {
       message.success(`已连接到 ${address}`);
       // 只移除已连接的设备，保留其他扫描结果以便逐个连接
       scannedDevices.value = scannedDevices.value.filter((device) => device.address !== address);
-      void refreshDevices();
+      void refreshDevices({ silent: true, afterChange: true });
     } else {
       message.error('连接失败: ' + (result.error || result.output));
     }
@@ -587,7 +486,6 @@ async function connectAddress(address) {
 function handleIpInput(event, position) {
   const segments = [ip1, ip2, ip3, ip4];
   segments[position - 1].value = event.target.value.replace(/\D/g, '');
-  detectBranchFromIp();
 }
 
 function handleIpClick(event) {
@@ -653,7 +551,8 @@ async function disconnectWifiDevice(deviceId) {
     if (result.success) {
       message.success(`已断开设备: ${deviceId}`);
       // 刷新设备列表
-      await refreshDevices();
+      await refreshDevices({ silent: true, afterChange: true });
+      deviceRefresh.dismiss([deviceId]);
     } else {
       message.error('断开失败: ' + result.error);
     }
@@ -680,13 +579,13 @@ async function disconnectAllWifi() {
     cancelText: '取消',
     onOk: async () => {
       disconnecting.value = true;
-      let successCount = 0;
+      const removed = [];
 
       for (const device of wifiDevices) {
         try {
           const result = await window.electronAPI.disconnectWifiAdb(device.id);
           if (result.success) {
-            successCount++;
+            removed.push(device.id);
           }
         } catch (error) {
           console.error('断开设备失败:', device.id, error);
@@ -695,10 +594,11 @@ async function disconnectAllWifi() {
 
       disconnecting.value = false;
 
-      if (successCount > 0) {
-        message.success(`已断开 ${successCount} 个设备`);
+      if (removed.length) {
+        message.success(`已断开 ${removed.length} 个设备`);
         // 刷新设备列表
-        await refreshDevices();
+        await refreshDevices({ silent: true, afterChange: true });
+        deviceRefresh.dismiss(removed);
       } else {
         message.error('断开失败');
       }
@@ -725,37 +625,23 @@ function getBatteryColor(level) {
   return 'error';
 }
 
-let refreshRequest = 0;
-async function refreshDevices({ silent = false } = {}) {
-  const request = ++refreshRequest;
-  refreshing.value = true;
+async function refreshDevices({ silent = false, afterChange = false } = {}) {
+  if (!silent) refreshing.value = true;
   try {
-    const result = await window.electronAPI.getAdbDevices();
-    if (request !== refreshRequest) return;
-
-    if (result.success) {
-      projectStore.setDevices(result.devices);
-      if (silent) {
-        const online = new Set(result.devices.filter(d => !d.status || d.status === 'online').map(d => d.id));
-        scannedDevices.value = scannedDevices.value.filter(d => !online.has(d.address));
-        return online;
-      }
-      if (result.devices.length > 0) {
-        message.success(`发现 ${result.devices.length} 个设备`);
-      } else {
-        message.warning('未检测到设备');
-      }
-    } else {
-      if (silent) return;
-      message.error(result.error);
-      projectStore.setDevices([]);
+    const devices = await deviceRefresh.refresh({ afterChange });
+    if (!devices) {
+      if (!silent && deviceRefresh.error) message.error(deviceRefresh.error);
+      return;
     }
-  } catch (error) {
-    if (request !== refreshRequest || silent) return;
-    message.error('刷新设备失败: ' + error.message);
-    projectStore.setDevices([]);
+    const online = new Set(projectStore.onlineDevices.map(device => device.id));
+    scannedDevices.value = scannedDevices.value.filter(device => !online.has(device.address));
+    if (!silent) {
+      if (online.size) message.success(`发现 ${online.size} 台在线设备`);
+      else message.info(devices.length ? '未检测到在线设备，请检查授权或连接' : '未检测到设备');
+    }
+    return online;
   } finally {
-    if (request === refreshRequest) refreshing.value = false;
+    if (!silent) refreshing.value = false;
   }
 }
 
@@ -791,15 +677,6 @@ async function batchScreenshot() {
   });
 }
 
-// 复制到剪贴板
-function copyToClipboard(text) {
-  navigator.clipboard.writeText(text).then(() => {
-    message.success('已复制到剪贴板');
-  }).catch(() => {
-    message.error('复制失败');
-  });
-}
-
 async function handleScrcpy(deviceId) {
   const type = screenMirrorType.value;
   scrcpyLoading[deviceId] = true;
@@ -827,6 +704,10 @@ async function handleScrcpy(deviceId) {
 
 <style scoped>
 .device-body { padding: 16px var(--ws-pad) 11px; }
+.refresh-interval { display: none; color: var(--ws-muted); font-size: 12px; font-weight: 400; }
+@container workspace (min-width: 706px) {
+  .refresh-interval { display: inline; }
+}
 .mirror-choice { background: var(--ws-field); border-radius: 7px; padding: 3px; display: flex; }
 .mirror-choice :deep(.ant-radio-button-wrapper) {
   background: transparent;
@@ -848,7 +729,6 @@ async function handleScrcpy(deviceId) {
 .address .ant-btn { flex: none; }
 .wifi-connect-compact { gap: 8px; }
 .wifi-connect-compact .ant-btn { height: 34px; }
-.branch-selector-wrapper .ant-btn :deep(.anticon) { font-size: 10px; }
 .ip-input-group {
   gap: 2px;
   background: var(--ws-field);
@@ -861,6 +741,21 @@ async function handleScrcpy(deviceId) {
   justify-content: space-evenly;
 }
 .ip-input-group > .anticon { color: var(--ws-accent); margin-inline: 4px; }
+.clear-address, .connection-note { display: flex; align-items: center; border: 0; background: none; cursor: pointer; }
+.clear-address { flex: none; padding: 3px; color: var(--ws-muted); font-size: 12px; }
+.clear-address:disabled { visibility: hidden; }
+.clear-address:hover { color: var(--ws-title); }
+.connection-note { gap: 7px; margin-top: 8px; padding: 2px 0; max-width: 100%; font-size: 13px; color: var(--ws-title); }
+.connection-note strong, .connection-note .anticon { color: var(--ws-accent); flex: none; }
+.connection-note:hover { color: var(--ws-accent); }
+.device-notice {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
+  margin-top: 10px; padding: 6px 9px; border-radius: 6px;
+  font-size: 12px; background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.device-notice strong { flex: none; }
+.device-notice .ws-truncate { color: var(--ws-title); min-width: 0; }
+.device-notice button { margin-left: auto; background: none; border: 0; color: inherit; padding: 2px 4px; cursor: pointer; }
 .ip-input-group:focus-within { border-color: var(--ws-accent); }
 .ip-input-group .ant-input {
   width: 35px;
@@ -888,7 +783,7 @@ async function handleScrcpy(deviceId) {
   font-size: 13px;
   color: var(--ws-muted);
 }
-.device-grid { display: grid; gap: 8px; margin-top: 14px; }
+.device-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 14px; }
 .device-card {
   background: var(--ws-field);
   padding: 10px 12px;
@@ -899,12 +794,32 @@ async function handleScrcpy(deviceId) {
   transition: border-color .15s, background .15s;
 }
 .device-card:hover { border-color: var(--ws-accent); }
+.device-card.unavailable { cursor: default; border-color: var(--ws-line); }
 .device-card.selected {
   background: var(--ws-selected);
   border-color: color-mix(in srgb, var(--ws-primary) 65%, var(--ws-line));
 }
 .device-info { flex: 1; min-width: 0; }
 .device-name { gap: 2px; color: var(--ws-title); }
+.device-note { display: block; max-width: 100%; padding: 0; color: var(--ws-accent); background: none;
+  font-size: 13px; border: 0; cursor: pointer; text-align: left; }
+.device-note .anticon { font-size: 11px; }
+.device-note:hover { text-decoration: underline; }
+.robot-number:hover { outline: 1px solid currentColor; }
+.robot-number {
+  flex: none;
+  border: 0;
+  cursor: pointer;
+  margin-right: 5px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--ws-accent) 14%, transparent);
+  color: var(--ws-accent);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+}
 .device-name .ws-status { margin-left: 8px; flex: none; }
 .device-name strong { flex-shrink: 1; }
 .device-name .ant-btn { color: var(--ws-muted); flex: none; }
@@ -952,156 +867,15 @@ async function handleScrcpy(deviceId) {
   .wifi-connect-compact .ant-btn:not(.ant-btn-icon-only) { padding-inline: 6px; }
   .ip-input-group { padding-inline: 3px; }
   .ip-input-group .ant-input { width: 29px; }
-  .ip-input-group .ant-input:last-child { width: 42px !important; }
+  .ip-input-group .ant-input:last-of-type { width: 42px !important; }
   .device-tools { gap: 3px; }
   .device-actions .ant-btn { font-size: 12px; }
 }
-@container workspace (max-width: 420px) {
+@container workspace (max-width: 445px) {
   .device-tools { max-width: 104px; }
   .wifi-connect-compact { flex-wrap: wrap; }
   .address { flex-basis: 100%; }
 }
-/* 序号选择器样式 */
-.branch-selector-wrapper {
-  display: flex;
-  align-items: center;
-}
-
-.branch-selector-panel {
-  width: 320px;
-  padding: 4px;
-  border-radius: 8px;
-}
-
-.branch-panel-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-  font-weight: 600;
-  font-size: 14px;
-  color: inherit;
-}
-
-.branch-input-section {
-  margin-bottom: 8px;
-}
-
-.multi-trigger { margin-left: auto; font-weight: 400; }
-
-.branch-result-preview {
-  margin-top: 12px;
-  padding: 12px;
-  background: rgba(24, 144, 255, 0.08);
-  border-radius: 6px;
-  border: 1px solid rgba(24, 144, 255, 0.2);
-}
-
-.branch-result-header {
-  margin-bottom: 10px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.branch-result-header strong {
-  color: #1890ff;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.branch-ip-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 8px;
-}
-
-.branch-ip-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 8px;
-  background: #8094ac15;
-  border-radius: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  transition: all 0.2s;
-  cursor: pointer;
-  user-select: none;
-  position: relative;
-}
-
-.branch-ip-item:hover {
-  background: #8094ac25;
-  border-color: rgba(24, 144, 255, 0.3);
-  transform: translateY(-1px);
-  box-shadow: 0 2px 6px rgba(24, 144, 255, 0.2);
-}
-
-.branch-ip-item.highlight {
-  background: rgba(24, 144, 255, 0.15);
-  border-color: rgba(24, 144, 255, 0.4);
-}
-
-.branch-ip-item.highlight:hover {
-  background: rgba(24, 144, 255, 0.2);
-  border-color: rgba(24, 144, 255, 0.5);
-}
-
-.ip-action-icon {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  padding: 2px !important;
-  height: 20px !important;
-  width: 20px !important;
-  min-width: 20px !important;
-  opacity: 0;
-  transition: opacity 0.2s;
-  color: inherit !important;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.ip-action-icon:hover {
-  color: #1890ff !important;
-  background: rgba(24, 144, 255, 0.1) !important;
-}
-
-.branch-ip-item:hover .ip-action-icon {
-  opacity: 1;
-}
-
-.branch-ip-item.highlight .ip-action-icon {
-  color: #40a9ff !important;
-}
-
-.branch-ip-item.highlight .ip-action-icon:hover {
-  color: #1890ff !important;
-  background: rgba(24, 144, 255, 0.2) !important;
-}
-
-.ip-label {
-  font-size: 11px;
-  color: inherit;
-  font-weight: 500;
-  letter-spacing: 0.5px;
-}
-
-.ip-value {
-  font-family: 'Consolas', 'Monaco', monospace;
-  font-size: 13px;
-  color: inherit;
-  font-weight: 600;
-}
-
-.branch-ip-item.highlight .ip-label {
-  color: #1890ff;
-}
-
-.branch-ip-item.highlight .ip-value {
-  color: #40a9ff;
-}
-
 .device-tools .tools-trigger :deep(.anticon-down) { font-size: 10px; margin-inline-start: 3px; }
 @container workspace (max-width: 490px) {
   .device-tools .tools-trigger :deep(.anticon-down) { display: none; }

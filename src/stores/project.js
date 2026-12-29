@@ -2,6 +2,8 @@ import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { ProjectType } from '../utils/projectTypeDetector.js';
 
+export const isOnline = device => !device.status || device.status === 'online';
+
 export const useProjectStore = defineStore('project', () => {
   // 状态
   const projects = ref([]);
@@ -19,9 +21,8 @@ export const useProjectStore = defineStore('project', () => {
   });
 
   // 刷新或切换项目时，只把在线的历史设备作为操作目标，保留原选择顺序。
-  const onlineDeviceIds = computed(() => new Set(devices.value
-    .filter(device => !device.status || device.status === 'online')
-    .map(device => device.id)));
+  const onlineDevices = computed(() => devices.value.filter(isOnline));
+  const onlineDeviceIds = computed(() => new Set(onlineDevices.value.map(device => device.id)));
   const selectedDevices = computed({
     get() {
       const projectId = selectedProjectId.value;
@@ -243,6 +244,7 @@ export const useProjectStore = defineStore('project', () => {
     projects,
     selectedProjectId,
     devices,
+    onlineDevices,
     selectedDevices,
     selectedProject,
     isRunning,

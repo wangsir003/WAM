@@ -4,17 +4,14 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { parseAdbDevices } from './adbDevices.mjs';
 
 export const ROBOT_RELEASE_ENDPOINT = 'http://appspace.abhwkj.cn/api/app/shortUrl';
 
 export function parseRobotDevices(output) {
-  return String(output).split(/\r?\n/).flatMap((line) => {
-    const match = line.trim().match(/^(\S+)\s+(device|offline|unauthorized)\b(.*)$/);
-    if (!match) return [];
-    const [, id, state, detail] = match;
-    const usb = !id.includes(':') && !id.includes('_adb-tls-') && !id.startsWith('emulator-');
-    return [{ id, state, usb, model: detail.match(/model:(\S+)/)?.[1]?.replaceAll('_', ' ') || id }];
-  });
+  return parseAdbDevices(output).map(device => ({
+    ...device, model: device.model === device.id ? device.id : device.model.replaceAll('_', ' ')
+  }));
 }
 
 export async function rootRemountReboot({ deviceId, runAdb, isDeviceReady, onProgress = () => {} }) {

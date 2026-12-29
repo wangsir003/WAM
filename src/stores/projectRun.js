@@ -167,7 +167,7 @@ export const useProjectRun = defineStore('projectRun', () => {
         if (task.projectId !== previous.projectId || task.path !== previous.path) {
           return { type: 'warning', text: '请先切回原项目再重试' };
         }
-        const online = new Set(project.devices.filter(d => !d.status || d.status === 'online').map(d => d.id));
+        const online = new Set(project.onlineDevices.map(device => device.id));
         devices = previous.rows.filter(row => ['failed', 'launchFailed', 'cancelled'].includes(row.stage) &&
           retryIds.includes(row.deviceId)).map(row => row.deviceId);
         if (!devices.length || devices.some(id => !online.has(id))) {

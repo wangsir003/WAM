@@ -1,6 +1,7 @@
 import { Compartment, EditorState } from '@codemirror/state';
-import { Decoration, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
+import { crosshairCursor, Decoration, drawSelection, EditorView, keymap, rectangularSelection, ViewPlugin, WidgetType } from '@codemirror/view';
 import { highlightRanges } from './runLogs';
+import { extendLogSelection, selectedLogText } from './logSelection';
 
 class TransferProgress extends WidgetType {
   constructor(row) { super(); this.row = row; }
@@ -68,10 +69,15 @@ function changesFor(doc, previous, next) {
   return changes;
 }
 
-export function createLogViewer(parent, onScroll) {
+export function createLogViewer(parent, { onScroll, onSelect, isFollowing }) {
   const wrapping = new Compartment();
   let model = { visible: [] };
   let currentId;
+  let tailPending = false;
+  function extend(view, end) {
+    view.dispatch({ selection: extendLogSelection(view.state, end), userEvent: 'select.keyboard', scrollIntoView: true });
+    return true;
+  }
   function render(view) { return decorate(view, model, currentId); }
   const decorations = ViewPlugin.fromClass(class {
     constructor(view) { this.decorations = render(view); }
@@ -81,18 +87,52 @@ export function createLogViewer(parent, onScroll) {
     parent,
     extensions: [
       EditorState.readOnly.of(true), EditorView.editable.of(false),
+      EditorState.allowMultipleSelections.of(true), rectangularSelection(), crosshairCursor(), drawSelection(),
+      keymap.of([
+        { key: 'Shift-Home', run: view => extend(view, false) },
+        { key: 'Shift-End', run: view => extend(view, true) }
+      ]),
       EditorView.contentAttributes.of({ tabindex: '0', 'aria-label': '运行日志内容' }),
-      EditorView.domEventHandlers({ scroll: (_, view) => onScroll(view.scrollDOM) }),
+      EditorView.domEventHandlers({
+        copy(event, view) {
+          if (!event.clipboardData || view.state.selection.ranges.length < 2) return false;
+          const text = selectedLogText(view.state);
+          if (!text) return false;
+          event.clipboardData.setData('text/plain', text);
+          return true;
+        },
+        scroll(event, view) {
+          // 追加和换行会先改变滚动高度，等编辑器完成本次定位再判断是否离开底部。
+          if (!tailPending && event.target === view.scrollDOM) onScroll(view.scrollDOM);
+        }
+      }),
+      EditorView.updateListener.of(update => {
+        if (!update.selectionSet && !update.docChanged) return;
+        const { ranges, main } = update.state.selection;
+        const count = ranges.length > 1 ? ranges.length : Number(!main.empty);
+        // 恢复跟随时旧选区会先映射到新文档，不能把这一步认作用户重新选中了文本。
+        if (update.selectionSet || !count) onSelect(count);
+      }),
+      // 滚到底部会延迟到布局测量后执行，期间用户可能已开始拖动或选择文本。
+      EditorView.scrollHandler.of((_, range, options) => {
+        tailPending = false;
+        return options.y === 'end' && !isFollowing();
+      }),
       wrapping.of(EditorView.lineWrapping), decorations
     ]
   });
 
   function scrollTo(match) {
+    tailPending = !match;
     const doc = view.state.doc;
     const position = match
       ? Math.min(doc.line(match.line).from + match.offset, doc.line(match.line).to)
       : doc.length;
-    view.dispatch({ effects: EditorView.scrollIntoView(position, { y: match ? 'center' : 'end', yMargin: 6 }) });
+    view.dispatch({
+      selection: !match && (view.state.selection.ranges.length > 1 || !view.state.selection.main.empty)
+        ? { anchor: position } : undefined,
+      effects: EditorView.scrollIntoView(position, { y: match ? 'center' : 'end', yMargin: 6 })
+    });
     if (!match) view.scrollDOM.scrollLeft = 0;
   }
 
@@ -104,6 +144,7 @@ export function createLogViewer(parent, onScroll) {
       view.dispatch({ changes });
     },
     scrollTo,
+    selectedText() { return selectedLogText(view.state); },
     setWrap(value) {
       view.dispatch({ effects: wrapping.reconfigure(value ? EditorView.lineWrapping : []) });
     },

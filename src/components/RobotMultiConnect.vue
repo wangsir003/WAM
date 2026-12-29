@@ -17,9 +17,20 @@
         <p v-else-if="!portValid" class="error">请输入 1–65535 的端口号。</p>
         <div class="selection-info">
           <span>已选 <strong>{{ selected.size }}</strong> 台</span>
+          <span v-if="!search.trim() && notes.index.length" class="note-key"><i :style="{ background: token.colorPrimaryTextHover }" /> 已备注</span>
           <a-button type="link" size="small" :disabled="!input" @click="input = ''">清空</a-button>
         </div>
-        <RobotNumberGrid :selected="selected" @select="toggle" />
+        <div v-if="selectedNotes.length" class="selected-notes" aria-label="已选设备备注">
+          <span v-for="number in selectedNotes" :key="number" :title="notes.notes[number]"
+            :style="{ background: token.colorFillQuaternary }">
+            <strong :style="{ color: token.colorPrimaryTextHover }">{{ number }}号</strong> {{ notes.notes[number] }}
+          </span>
+        </div>
+        <a-input v-model:value="search" size="small" allow-clear placeholder="按交付备注查找并勾选" aria-label="多连搜索备注"
+          :maxlength="120" style="margin-bottom: 10px" />
+        <RobotNoteList v-if="search.trim()" :rows="matches" :routes="routes" :selected="selected" multiple
+          empty="没有匹配的备注" @select="toggle" />
+        <RobotNumberGrid v-else :selected="selected" :notes="notes.notes" @select="toggle" />
         <div class="batch-actions">
           <a-checkbox v-model:checked="autoSelect" title="保留已有勾选，只追加本次连接成功且在线的设备">
             自动勾选连接成功的设备
@@ -40,6 +51,7 @@
             <strong>序号 {{ row.number }}</strong>
             <code>{{ row.address }}</code>
             <span :class="row.state">{{ labels[row.state] }}</span>
+            <div v-if="notes.notes[row.number]" class="row-note">{{ notes.notes[row.number] }}</div>
             <div v-if="row.error" class="error">{{ row.error }}</div>
           </div>
         </div>
@@ -69,16 +81,23 @@ import { WifiOutlined } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
 import { connectRobots, parseRobotNumbers, validWifiPort } from '@/utils/robotConnections';
 import RobotNumberGrid from './RobotNumberGrid.vue';
+import RobotNoteList from './RobotNoteList.vue';
+import { useRobotNotes } from '@/stores/robotNotes';
+import { findRobotNotes } from '@/utils/robotNotes';
 
 const props = defineProps({ routes: { type: Map, required: true }, refreshDevices: { type: Function, required: true } });
 const open = defineModel('open', { type: Boolean, required: true });
 const port = defineModel('port', { type: String, required: true });
 const { token } = theme.useToken();
 const project = useProjectStore();
+const notes = useRobotNotes();
+const search = ref('');
+const matches = computed(() => findRobotNotes(notes.index, search.value));
 const input = ref('');
 const autoSelect = ref(true);
 const numbers = computed(() => parseRobotNumbers(input.value));
 const selected = computed(() => new Set(numbers.value));
+const selectedNotes = computed(() => (numbers.value || []).filter(number => notes.notes[number]));
 const portValid = computed(() => validWifiPort(port.value));
 
 function toggle(number) {
@@ -131,7 +150,7 @@ async function run(targets) {
   try {
     await connectRobots(targets, controller.signal);
     refreshing.value = true;
-    const online = await props.refreshDevices({ silent: true });
+    const online = await props.refreshDevices({ silent: true, afterChange: true });
     if (!online) {
       refreshFailed.value = true;
       if (!open.value) message.warning('多连后刷新设备列表失败，请打开多连面板重试');
@@ -169,12 +188,18 @@ async function run(targets) {
 .selection-info, .progress-info, .batch-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .selection-info { margin: 12px 0 6px; font-size: 13px; }
 .selection-info .ant-btn { padding-right: 0; }
+.note-key { margin-left: auto; color: var(--muted); font-size: 12px; }
+.note-key i { display: inline-block; width: 6px; height: 6px; margin: 0 2px 2px 0; border-radius: 50%; }
+.selected-notes { display: flex; flex-wrap: wrap; gap: 4px; max-height: 76px; overflow-y: auto; margin-bottom: 8px; }
+.selected-notes span { max-width: 100%; padding: 2px 8px; border-radius: 4px; font-size: 12px;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .batch-actions { justify-content: flex-end; border-top: 1px solid var(--line); margin-top: 18px; padding-top: 16px; flex-wrap: wrap; }
 .batch-actions .ant-checkbox-wrapper, .batch-actions .ant-btn-text { margin-right: auto; }
 .batch-actions .ant-checkbox-wrapper { font-size: 13px; }
 .batch-actions .ant-btn-primary { min-width: 84px; }
 .progress-info span, .result code, .waiting, .skipped { color: var(--muted); }
 .results { max-height: 44vh; overflow-y: auto; }
+.row-note { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .result { display: grid; grid-template-columns: 80px 1fr auto; gap: 4px 10px; padding: 10px 4px; font-size: 13px; }
 .result + .result { border-top: 1px solid var(--line); }
 .result strong { font-weight: 500; }

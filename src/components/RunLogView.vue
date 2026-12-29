@@ -38,13 +38,13 @@
       </button>
       <div class="spacer" />
       <button type="button" :aria-pressed="wrap" title="自动换行" aria-label="自动换行" @click="wrap = !wrap"><EnterOutlined /></button>
-      <button type="button" title="复制当前筛选结果" aria-label="复制日志" :disabled="!results.visible.length" @click="copy"><CopyOutlined /></button>
-      <button v-if="follow" type="button" aria-label="暂停跟随" title="暂停自动跟随，继续接收日志" @click="pause"><PauseOutlined /></button>
+      <button type="button" :title="selectionCount ? '复制选中内容' : '复制当前筛选结果'" aria-label="复制日志" :disabled="!results.visible.length" @click="copy"><CopyOutlined /></button>
+      <button v-if="follow" type="button" aria-label="暂停跟随" title="暂停自动跟随，继续接收日志" @click="pause"><PauseOutlined />暂停</button>
       <button v-else type="button" aria-label="回到底部" title="回到底部并恢复跟随" class="resume" @click="resume">
-        <VerticalAlignBottomOutlined />{{ pending ? '+' + pending : '跟随' }}
+        <VerticalAlignBottomOutlined />跟随
       </button>
     </div>
-    <div ref="host" class="log-console" @wheel.passive="wheel" @click="openLocation" />
+    <div ref="host" class="log-console" @pointerdown.capture="pause" @wheel.passive="wheel" @click="openLocation" />
     <div v-if="!results.visible.length" class="empty-logs">
       <CodeOutlined />
       <span>{{ snapshot.rows.length ? '没有符合条件的日志' : '等待日志输出…' }}</span>
@@ -52,9 +52,13 @@
     </div>
     <div class="log-status">
       <span>{{ results.visible.length }} / {{ snapshot.rows.length }} 行</span>
-      <span v-if="snapshot.removed" title="最多保留最近 5,000 行或约 200 万个字符">已移除较早日志</span>
+      <span v-if="snapshot.removed" class="truncated" title="最多保留最近 5,000 行或约 200 万个字符">已移除较早日志</span>
       <span class="spacer" />
-      <span>{{ follow ? '自动跟随' : '已暂停跟随' }}</span>
+      <span class="column-hint" title="按住 Alt 并用鼠标左键上下拖动，再按 Shift+Home 选到各行行首，或 Shift+End 选到各行行尾">
+        {{ selectionCount > 1 ? '列选 ' + selectionCount + ' 行' : 'Alt + 拖动列选' }}
+      </span>
+      <span v-if="follow">自动跟随</span>
+      <span v-else>已暂停跟随<template v-if="pending"> · +{{ pending }} 行</template></span>
     </div>
   </section>
 </template>
@@ -84,10 +88,11 @@ const only = ref(false);
 const source = ref('all');
 const level = ref('all');
 const wrap = ref(true);
-const follow = ref(true);
-const pausedAt = ref(0);
+const pausedBy = ref(null);
+const follow = computed(() => !pausedBy.value);
+const pending = ref(0);
+const selectionCount = ref(0);
 const matchId = ref(null);
-const pending = computed(() => Math.max(0, snapshot.value.lastId - pausedAt.value));
 const filtered = computed(() => query.value || level.value !== 'all' || source.value !== 'all' || only.value || sensitive.value);
 const results = computed(() => selectLogRows(snapshot.value.rows, {
   query: query.value, level: level.value, source: source.value, only: only.value, sensitive: sensitive.value
@@ -97,12 +102,15 @@ const matchIndex = computed(() => matches.value.findIndex(match => match.id === 
 let viewer;
 let unsubscribe;
 let timer;
+let waitingForMatch = false;
 
 function publish() {
   clearTimeout(timer);
   timer = null;
-  snapshot.value = buffer.snapshot();
-  emit('count', snapshot.value.rows.length);
+  // 暂停时只更新计数。即使实时缓冲区淘汰了旧行，也不改动正在阅读的文档和选区。
+  if (follow.value) snapshot.value = buffer.snapshot();
+  pending.value = buffer.lastId - snapshot.value.lastId;
+  emit('count', buffer.size);
 }
 
 function receive(data) {
@@ -114,23 +122,22 @@ function receive(data) {
 
 function openLocation(event) {
   const link = event.target.closest('.source-link');
-  if (!link || !window.getSelection()?.isCollapsed) return;
+  if (!link || event.altKey || selectionCount.value || !window.getSelection()?.isCollapsed) return;
   emit('source', { name: link.dataset.name, line: Number(link.dataset.line) });
 }
 
 function pause() {
-  if (!follow.value) return;
-  pausedAt.value = snapshot.value.lastId;
-  follow.value = false;
+  pausedBy.value = 'user';
+  waitingForMatch = false;
 }
 
 function resume() {
-  follow.value = true;
-  viewer?.scrollTo();
+  pausedBy.value = null;
+  publish();
 }
 
 function wheel(event) {
-  if (event.deltaY < 0) pause();
+  if (event.deltaY < 0 || event.deltaX) pause();
 }
 
 function handleScroll(element) {
@@ -142,13 +149,13 @@ function reset() {
   query.value = '';
   source.value = level.value = 'all';
   only.value = sensitive.value = false;
-  follow.value = true;
+  resume();
 }
 
 function clear() {
   buffer.clear();
-  follow.value = true;
-  publish();
+  waitingForMatch = !!query.value;
+  resume();
 }
 defineExpose({ clear });
 
@@ -183,8 +190,10 @@ function shortcut(event) {
 
 async function copy() {
   try {
-    await navigator.clipboard.writeText(results.value.visible.map(row => row.text).join('\n'));
-    message.success('已复制显示的日志');
+    const text = viewer?.selectedText();
+    if (!text && selectionCount.value > 1) return message.info('按 Shift+Home 或 Shift+End 选择各行内容');
+    await navigator.clipboard.writeText(text || results.value.visible.map(row => row.text).join('\n'));
+    message.success(text ? '已复制选中内容' : '已复制显示的日志');
   } catch {
     message.error('复制失败，请选择日志后按 Ctrl+C');
   }
@@ -194,11 +203,20 @@ watch([results, () => props.active, query, level, source, only, sensitive], ([ro
   if (!active || !viewer) return;
   const changed = filters.some((value, i) => value !== previous[i + 2]);
   const selected = !changed && rows.matches.find(match => match.id === matchId.value) || rows.matches[0];
+  // 逐字输入时，前缀可能先命中。完整关键词未命中就继续等待，手动暂停的视图始终保持不动。
+  if (changed) {
+    waitingForMatch = !!rows.needle && !selected && pausedBy.value !== 'user';
+    if (waitingForMatch && pausedBy.value === 'search') {
+      resume();
+      return;
+    }
+  }
   matchId.value = selected?.id ?? null;
   viewer.update(rows, matchId.value);
   if (!previous[1]) viewer.measure();
-  if (changed && selected) {
-    pause();
+  if ((changed || waitingForMatch) && selected) {
+    waitingForMatch = false;
+    if (follow.value) pausedBy.value = 'search';
     viewer.scrollTo(selected);
   } else if (follow.value) viewer.scrollTo();
 }, { flush: 'post' });
@@ -212,7 +230,13 @@ watch(wrap, value => {
 watch(() => deviceLogs.active.monitor?.stopping, () => { if (timer) publish(); }, { flush: 'sync' });
 
 onMounted(() => {
-  viewer = createLogViewer(host.value, handleScroll);
+  viewer = createLogViewer(host.value, {
+    onScroll: handleScroll, isFollowing: () => follow.value,
+    onSelect(count) {
+      selectionCount.value = count;
+      if (count) pause();
+    }
+  });
   unsubscribe = window.electronAPI.onLogOutput(receive);
   window.addEventListener('keydown', shortcut);
 });
@@ -265,9 +289,15 @@ button:hover:not(:disabled), button[aria-pressed="true"], button.resume {
 button:disabled { opacity: .38; cursor: default; }
 select { border-color: var(--log-border); background: var(--log-bg); }
 .spacer { flex: 1; }
-.log-status { padding: 4px 12px; gap: 12px; font-size: 12px; color: var(--log-muted); border-top: 1px solid var(--log-border); }
+.log-status { padding: 4px 12px; gap: 12px; font-size: 12px; color: var(--log-muted); border-top: 1px solid var(--log-border); white-space: nowrap; }
+.truncated { overflow: hidden; text-overflow: ellipsis; }
+.column-hint { cursor: help; }
+@container (max-width: 420px) { .column-hint { display: none; } }
 .log-console { flex: 1; min-height: 0; overflow: hidden; }
 .log-console :deep(.cm-editor) { height: 100%; outline: none; }
+.log-console :deep(.cm-editor .cm-cursor) { border-left: 2px solid var(--log-accent); }
+.log-console :deep(.cm-editor .cm-selectionBackground),
+.log-console :deep(.cm-editor.cm-focused .cm-selectionBackground) { background: color-mix(in srgb, var(--log-accent) 32%, transparent); }
 .log-console :deep(.cm-scroller) { font: 13px/1.65 'Cascadia Mono', Consolas, monospace; overflow: auto; }
 .log-console :deep(.cm-content) { padding: 10px 0; }
 .log-console :deep(.log-line) { padding-inline: 12px; }

@@ -120,7 +120,6 @@ const RobotSetup = defineAsyncComponent(() => import('@/components/RobotSetup.vu
 const { sidebar, collapsed, compact, dragging, onPointerDown, onClick, cancelDrag } = useSidebarDrag();
 const projectList = ref(null);
 const multiConnectOpen = ref(false);
-const refreshingDevices = ref(false);
 const isDark = ref(true);
 const settingsClient = ref('');
 const isClaudeSettings = computed(() => settingsClient.value === 'claude');
@@ -198,26 +197,6 @@ async function handleAddProject({ key }) {
   }
 }
 
-// 刷新设备列表
-async function refreshDevices() {
-  refreshingDevices.value = true;
-  try {
-    const result = await window.electronAPI.getAdbDevices();
-
-    if (result.success) {
-      projectStore.setDevices(result.devices);
-    } else {
-      message.error(result.error);
-    }
-  } catch (error) {
-    message.error('刷新设备失败: ' + error.message);
-  } finally {
-    refreshingDevices.value = false;
-  }
-}
-
-// 初始化时刷新设备
-refreshDevices();
 </script>
 
 <style scoped>

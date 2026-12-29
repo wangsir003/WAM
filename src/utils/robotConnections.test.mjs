@@ -1,6 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseRobotNumbers, validWifiPort, connectWifiWithTimeout, connectRobots } from './robotConnections.js';
+import { readFileSync } from 'node:fs';
+import { parseRobotNumbers, validWifiPort, createRobotNumberLookup, connectWifiWithTimeout, connectRobots } from './robotConnections.js';
+
+test('each robot is identified by its Android board IP, independently of the selected number and port', () => {
+  const routes = JSON.parse(readFileSync(new URL('../assets/routing-table.json', import.meta.url), 'utf8').trim());
+  const lookup = createRobotNumberLookup(routes);
+  assert.equal(lookup('10.100.1.28:5555'), 8);
+  assert.equal(lookup('10.100.0.28:62001'), 0);
+  assert.equal(lookup('10.100.1.28'), 8);
+  for (const route of routes) assert.equal(lookup(route.androidIp + ':5555'), route.branchNumber);
+  for (const id of ['rk3588_s', 'emulator-5554', '192.168.1.28:5555', '10.100.1.27:5555',
+    '10.100.1.28:usb', '10.100.1.28:65536', '10.100.1.28:5555:1']) {
+    assert.equal(lookup(id), undefined, id);
+  }
+});
 
 test('robot input accepts lists, ranges, zero, whitespace, and removes duplicate numbers', () => {
   assert.deepEqual(parseRobotNumbers('7,8,9,10,11'), [7, 8, 9, 10, 11]);

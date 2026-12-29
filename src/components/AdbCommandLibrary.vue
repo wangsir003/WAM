@@ -114,11 +114,13 @@ import {
 import { adbCommands, adbFields, prepareAdbCommand } from '../../electron/adbCommands.mjs';
 import { searchAdbCommands } from '@/utils/adbCommandSearch';
 import { useProjectStore } from '@/stores/project';
+import { useDeviceRefresh } from '@/stores/deviceRefresh';
 
 const open = defineModel('open', { type: Boolean, required: true });
 const { token } = theme.useToken();
 const project = useProjectStore();
-const devices = computed(() => project.devices.filter(d => !d.status || d.status === 'online')
+const deviceRefresh = useDeviceRefresh();
+const devices = computed(() => project.onlineDevices
   .map(d => ({ value: d.id, label: [d.model, d.id].filter(Boolean).join(' · ') })));
 const deviceId = ref();
 const refreshing = ref(false);
@@ -213,10 +215,8 @@ watch(deviceId, () => { packages.value = []; });
 async function refreshDevices() {
   refreshing.value = true;
   try {
-    const response = await window.electronAPI.getAdbDevices();
-    if (!response.success) throw new Error(response.error);
-    project.setDevices(response.devices);
-    if (!response.devices.length) message.info('未检测到在线设备');
+    if (!await deviceRefresh.refresh()) return message.error(deviceRefresh.error);
+    if (!project.onlineDevices.length) message.info('未检测到在线设备');
   } catch (error) {
     message.error(error.message);
   } finally {

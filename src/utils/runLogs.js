@@ -66,8 +66,10 @@ export function createLogBuffer(maxLines = 5000, maxChars = MAX_BATCH) {
     if (source === 'build' && !stream) partial.clear();
     const lines = text.replace(/\x1b\[[0-9;]*m/g, '').split(/\r\n?|\n/);
     if (lines.length > maxLines + 1) {
-      removed += lines.length - maxLines - 1;
-      lines.splice(0, lines.length - maxLines - 1);
+      const skipped = lines.length - maxLines - 1;
+      removed += skipped;
+      lastId += skipped;
+      lines.splice(0, skipped);
       partial.delete(streamKey);
     }
 
@@ -104,6 +106,8 @@ export function createLogBuffer(maxLines = 5000, maxChars = MAX_BATCH) {
 
   return {
     append, clear,
+    get size() { return rows.size; },
+    get lastId() { return lastId; },
     snapshot: () => ({ rows: [...rows.values()], removed, lastId })
   };
 }
