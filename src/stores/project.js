@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { ProjectType } from '../utils/projectTypeDetector.js';
+import { deviceRowsFor } from '../utils/deviceIdentity.js';
 
 export const isOnline = device => !device.status || device.status === 'online';
 
@@ -8,10 +9,14 @@ export const useProjectStore = defineStore('project', () => {
   // 状态
   const projects = ref([]);
   const selectedProjectId = ref(null);
-  const devices = ref([]);
+  const adbDevices = ref([]);
+  const deviceNames = ref({});
+  const deviceRows = computed(() => deviceRowsFor(adbDevices.value, deviceNames.value));
+  const devices = computed(() => deviceRows.value.map(row => row.device));
   const standaloneDevices = ref([]); // 未选择项目时的临时勾选
-  const isRunning = ref(false); // 是否正在运行（编译/安装/Logcat）
-  const activeLogTab = ref('logs'); // 当前激活的日志标签页: 'classTree' | 'logs' | 'git'
+  const panelState = ref('closed');
+  const isRunning = computed(() => panelState.value === 'open');
+  const activeLogTab = ref('logs'); // 'classTree' | 'logs' | 'git' | 'notebook'
   const projectDeviceHistory = ref({}); // 每个项目的设备选择历史 { projectId: [deviceIds] }
   const selectedProjectType = ref('android'); // 当前选中的项目类型筛选，默认为 android
 
@@ -108,7 +113,13 @@ export const useProjectStore = defineStore('project', () => {
   }
 
   function setDevices(deviceList) {
-    devices.value = deviceList;
+    adbDevices.value = deviceList;
+  }
+
+  function setDeviceName(id, name) {
+    if (name.trim()) deviceNames.value[id] = name.trim();
+    else delete deviceNames.value[id];
+    localStorage.setItem('wam_device_custom_names', JSON.stringify(deviceNames.value));
   }
 
   function toggleDevice(deviceId) {
@@ -128,7 +139,12 @@ export const useProjectStore = defineStore('project', () => {
   }
 
   function setRunning(running) {
-    isRunning.value = running;
+    panelState.value = running ? 'open' : 'closed';
+  }
+
+  // 工具栏只收起面板，保留编辑位置和终端会话。面板内的「关闭」才释放它们。
+  function togglePanel() {
+    panelState.value = isRunning.value ? 'collapsed' : 'open';
   }
 
   // 切换到运行日志标签页（如果未选中）
@@ -223,6 +239,12 @@ export const useProjectStore = defineStore('project', () => {
   }
 
   function loadFromStorage() {
+    try {
+      const names = JSON.parse(localStorage.getItem('wam_device_custom_names') || '{}');
+      if (names && typeof names === 'object' && !Array.isArray(names)) deviceNames.value = names;
+    } catch (error) {
+      console.error('加载自定义设备名称失败', error);
+    }
     const stored = localStorage.getItem('wam_projects');
     if (stored) {
       projects.value = JSON.parse(stored);
@@ -243,10 +265,14 @@ export const useProjectStore = defineStore('project', () => {
   return {
     projects,
     selectedProjectId,
+    adbDevices,
+    deviceRows,
+    deviceNames,
     devices,
     onlineDevices,
     selectedDevices,
     selectedProject,
+    panelState,
     isRunning,
     activeLogTab,
     projectDeviceHistory,
@@ -258,10 +284,12 @@ export const useProjectStore = defineStore('project', () => {
     updateProject,
     selectProject,
     setDevices,
+    setDeviceName,
     toggleDevice,
     selectAllDevices,
     clearSelectedDevices,
     setRunning,
+    togglePanel,
     switchToRunLog,
     switchToGitView,
     setActiveLogTab,

@@ -3,16 +3,19 @@
     '--surface': token.colorBgElevated, '--text': token.colorText }">
     <div ref="grid" class="number-grid" :class="{ compact }" role="group" aria-label="快速选择机器人序号"
       @keydown="navigate" @mouseover="preview" @focusin="preview" @mouseout="tip = null"
-      @focusout="tip = null" @scroll="tip = null" @click="tip = null">
-      <button v-for="({ branchNumber, androidIp }, index) in routes" :key="branchNumber" type="button"
-        v-memo="[selected.has(branchNumber), notes[branchNumber], focused === index]"
-        :data-number="branchNumber" :data-ip="androidIp" :tabindex="index === focused ? 0 : -1" @focus="focused = index"
-        :aria-pressed="selected.has(branchNumber)" :class="{ noted: notes[branchNumber] }"
-        :aria-label="notes[branchNumber] ? '内部 ' + branchNumber + '号，' + notes[branchNumber] : undefined"
-        :title="notes[branchNumber] ? undefined : androidIp"
-        @click="$emit('select', branchNumber)" @dblclick="$emit('confirm', branchNumber)">
-        {{ branchNumber }}
-      </button>
+      @focusout="tip = null" @scroll="updateWindow" @click="tip = null">
+      <div class="grid-spacer" :style="{ height: height + 'px' }">
+        <div class="grid-cells" :style="{ top: firstRow * step + 'px' }">
+          <button v-for="({ branchNumber, androidIp }, index) in visible" :key="branchNumber" type="button"
+            :data-number="branchNumber" :data-ip="androidIp" :tabindex="index === tabIndex ? 0 : -1" @focus="focused = first + index"
+            :aria-pressed="selected.has(branchNumber)" :class="{ noted: notes[branchNumber] }"
+            :aria-label="notes[branchNumber] ? '内部 ' + branchNumber + '号，' + notes[branchNumber] : undefined"
+            :title="notes[branchNumber] ? undefined : androidIp"
+            @click="$emit('select', branchNumber)" @dblclick="$emit('confirm', branchNumber)">
+            {{ branchNumber }}
+          </button>
+        </div>
+      </div>
     </div>
     <div v-if="tip && notes[tip.number]" role="tooltip" class="number-tooltip" :style="tip.position">
       <strong>内部 {{ tip.number }}号</strong><span>{{ notes[tip.number] }}</span>
@@ -22,7 +25,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue';
+import { ref, computed, nextTick } from 'vue';
 import { theme } from 'ant-design-vue';
 import routes from '@/assets/routing-table.json';
 
@@ -33,24 +36,39 @@ const { token } = theme.useToken();
 const focused = ref(0);
 const tip = ref(null);
 const grid = ref();
+const columns = props.compact ? 6 : 10;
+const gap = props.compact ? 4 : 6;
+const cellHeight = props.compact ? 22 : 30;
+const step = cellHeight + gap;
+const height = Math.ceil(routes.length / columns) * step - gap;
+const indexByNumber = new Map(routes.map((route, i) => [route.branchNumber, i]));
+const firstRow = ref(0);
+const first = computed(() => firstRow.value * columns);
+// 可视区最多九行，前后各预留两行，避免打开选择器时创建所有 1,000 个按钮。
+const visible = computed(() => routes.slice(first.value, first.value + 13 * columns));
+const tabIndex = computed(() => focused.value >= first.value && focused.value < first.value + visible.value.length
+  ? focused.value - first.value : 0);
+
+function updateWindow() {
+  tip.value = null;
+  firstRow.value = Math.max(0, Math.floor(grid.value.scrollTop / step) - 2);
+}
 
 // 只移动序号网格，输入高序号时保持外层弹窗和工作区位置不变。
 function reveal(number) {
   const root = grid.value;
-  if (!root) return;
-  const index = routes.findIndex(route => route.branchNumber === Number(number));
-  const item = root.children[index];
-  if (!item) return;
+  const index = indexByNumber.get(Number(number));
+  if (!root || index == null) return;
   focused.value = index;
-  const area = root.getBoundingClientRect();
-  const cell = item.getBoundingClientRect();
-  if (cell.top < area.top || cell.bottom > area.bottom) {
-    root.scrollTop += cell.top - area.top - (area.height - cell.height) / 2;
+  const top = Math.floor(index / columns) * step;
+  if (top < root.scrollTop || top + cellHeight > root.scrollTop + root.clientHeight) {
+    root.scrollTop = top - (root.clientHeight - cellHeight) / 2;
+    updateWindow();
   }
 }
 defineExpose({ reveal });
 
-// 一千个按钮共用一个浮层。定位在滚动区外，避免首尾行和边缘的备注被裁掉。
+// 共用一个浮层，定位在滚动区外，避免首尾行和边缘的备注被裁掉。
 function preview(event) {
   const cell = event.target;
   const number = cell.dataset.number;
@@ -69,12 +87,15 @@ function preview(event) {
 }
 
 // 整个网格只占一个 Tab 停靠点。
-function navigate(event) {
-  const columns = props.compact ? 6 : 10;
+async function navigate(event) {
   const offset = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[event.key];
   if (!offset) return;
   event.preventDefault();
-  event.currentTarget.children[focused.value + offset]?.focus();
+  const target = routes[focused.value + offset];
+  if (!target) return;
+  reveal(target.branchNumber);
+  await nextTick();
+  grid.value?.querySelector('[data-number="' + target.branchNumber + '"]')?.focus({ preventScroll: true });
 }
 </script>
 
@@ -89,10 +110,15 @@ function navigate(event) {
 .number-tooltip strong { color: var(--accent); font-size: 12px; white-space: nowrap; }
 .number-tooltip span { overflow-wrap: anywhere; }
 .number-tooltip code { grid-column: 2; font-size: 12px; opacity: .76; }
-.number-grid {
+.grid-spacer { position: relative; }
+.grid-cells {
+  position: absolute;
+  inset-inline: 0;
   display: grid;
-  grid-template-columns: repeat(10, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(v-bind(columns), minmax(0, 1fr));
+  gap: v-bind('gap + "px"');
+}
+.number-grid {
   max-height: min(246px, 42vh);
   overflow-y: auto;
   padding-right: 4px;
@@ -101,20 +127,20 @@ function navigate(event) {
 .number-grid::-webkit-scrollbar { width: 6px; }
 .number-grid::-webkit-scrollbar-thumb { background: #7e91ad66; border-radius: 3px; }
 button {
-  height: 30px;
+  height: v-bind('cellHeight + "px"');
   padding: 0;
   color: inherit;
   background: transparent;
   border: 1px solid var(--edge);
   border-radius: 5px;
-  font: 13px/1 Consolas, monospace;
+  font: 600 13px/1 Consolas, monospace;
   cursor: pointer;
 }
 button:hover { color: var(--accent); border-color: var(--accent); }
-button[aria-pressed="true"] { background: #2769d8; color: #fff; border-color: #2769d8; }
+button[aria-pressed="true"] { background: #007573; color: #fff; border-color: #007573; }
 .noted { position: relative; }
 .noted::after { content: ''; position: absolute; right: 3px; top: 2px; width: 5px; height: 5px; background: var(--accent); border-radius: 50%; }
 .noted[aria-pressed=true]::after { background: white; }
-.compact { grid-template-columns: repeat(6, 1fr); gap: 4px; max-height: 200px; }
-.compact button { height: 19px; font-family: inherit; font-size: 11px; border-radius: 4px; }
+.compact { max-height: 200px; }
+.compact button { font-size: 12px; border-radius: 4px; }
 </style>

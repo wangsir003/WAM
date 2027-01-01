@@ -1,0 +1,86 @@
+.notebook, .note-work, .note-page {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+.notebook {
+  position: relative;
+  color: var(--log-fg);
+  background: var(--log-bg);
+  font: 14px/1.55 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  container: notebook / inline-size;
+}
+.notebook.expanded { position: fixed; inset: 0; z-index: 110; }
+.notebook button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-width: 28px; height: 30px; border: 0; padding: 0 7px; font-size: 13px;
+  border-radius: 5px; background: transparent; color: inherit; white-space: nowrap; cursor: pointer;
+}
+.notebook button .anticon { font-size: 15px; }
+.notebook button:disabled { opacity: .45; cursor: default; }
+.notebook button:enabled:hover { background: var(--ws-raised); color: var(--ws-title); }
+.notebook button[aria-pressed=true] { color: var(--ws-accent); background: var(--ws-selected); }
+.notebook :is(button, input):focus-visible { outline: 2px solid var(--ws-accent); outline-offset: 1px; }
+.notebook .note-danger { color: var(--ws-danger); }
+.notebook .note-primary { background: var(--ws-primary); color: #fff; padding-inline: 12px; }
+.notebook .note-primary:enabled:hover { background: #397bf5; color: #fff; }
+.note-space { flex: 1; }
+.note-top, .note-title, .note-status, .note-alert, .note-storage header {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.note-top {
+  padding: 8px 12px; border-bottom: 1px solid var(--log-border); background: var(--log-tool);
+}
+.note-top .anticon-ellipsis { font-size: 20px; }
+.note-title { padding: 15px 14px 13px 22px; }
+.notebook .note-title input {
+  flex: 1; min-width: 0; background: transparent; outline: none; border: none;
+  font-size: 21px; font-weight: 600; color: var(--ws-title); padding: 0;
+}
+.notebook input::placeholder { color: var(--log-muted); }
+.note-title button { color: var(--log-muted); }
+.note-page { width: 100%; max-width: 960px; margin-inline: auto; }
+.note-status {
+  border-top: 1px solid var(--log-border); background: var(--log-tool); font-size: 12px;
+  color: var(--log-muted); gap: 12px; padding: 3px 12px 3px 16px;
+}
+.note-status > span { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.note-status .saved .anticon { color: var(--ws-good); }
+.note-status .location { font-size: 12px; min-width: 0; max-width: 55%; }
+.note-status .location .anticon { color: var(--log-accent); }
+.note-alert { flex-wrap: wrap; padding: 8px 16px; color: var(--log-warning); font-size: 13px; background: var(--log-tool); }
+.note-start, .note-storage, .note-menu { display: flex; flex-direction: column; }
+.note-start { margin: auto; align-items: center; gap: 12px; max-width: 360px; text-align: center; color: var(--log-muted); }
+.note-start strong { color: var(--ws-title); font-size: 17px; }
+.note-start > .anticon { font-size: 30px; color: var(--log-accent); }
+.note-shade { position: absolute; inset: 0; background: #070c152e; display: flex; }
+.note-menu, .note-storage {
+  border: 1px solid var(--ws-outline); box-shadow: 0 6px 24px #0003; border-radius: 9px;
+  padding: 6px; background: var(--ws-panel); gap: 2px;
+}
+.note-menu { position: absolute; top: 42px; right: 40px; width: 174px; }
+.note-storage { margin: auto; width: min(388px, 94%); padding: 14px 18px; gap: 6px; }
+.note-storage header { font-size: 16px; }
+.note-storage p, .note-storage small { font-size: 13px; margin: 4px 0; color: var(--log-muted); }
+.note-storage .note-path {
+  overflow-wrap: anywhere; background: var(--ws-field); padding: 8px 10px;
+  border-radius: 5px; color: var(--log-fg); user-select: text;
+}
+.note-storage small { font-size: 12px; }
+.note-storage > button, .note-menu > button { justify-content: flex-start; gap: 10px; height: 34px; }
+.note-storage > button { background: var(--ws-raised); padding-inline: 12px; }
+.note-storage > button:enabled:hover { background: var(--ws-selected); color: var(--ws-accent); }
+@container notebook (max-width: 500px) {
+  .note-top { gap: 3px; padding-inline: 9px; }
+  .note-top button { padding-inline: 6px; }
+  .note-title { padding: 12px 10px 12px 16px; }
+  .note-status { gap: 8px; padding-inline: 10px; }
+  .note-status .location { max-width: 43%; }
+}
+@container notebook (min-width: 1000px) {
+  .note-page { border-inline: 1px solid var(--log-border); }
+  .note-title { padding-block: 24px; }
+  .notebook .note-title input { font-size: 25px; }
+}

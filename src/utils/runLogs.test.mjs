@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { effectScope, nextTick, shallowReactive } from 'vue';
+import { useLogReading } from '../composables/useLogReading.js';
 import { acceptsLog, createLogBuffer, highlightRanges, selectLogRows, logSourceLocation } from './runLogs.js';
 
 test('Android stack frames and compiler messages link to the filename and exact line only', () => {
@@ -99,6 +101,59 @@ test('APK progress in place is isolated per device and remains bounded when olde
   progress('a', 100);
   assert.deepEqual(buffer.snapshot().rows.map(row => row.percent), [5, 100]);
   assert.equal(buffer.snapshot().removed, 2);
+});
+
+test('pausing the scroll still refreshes in-place transfers, search hits and build output', async t => {
+  const buffer = createLogBuffer();
+  const transfer = (progressId, percent) => buffer.append({ source: 'apk', progressId, percent, data: '传输 ' + percent + '%' });
+  const devices = ['a', 'b', 'c', 'd', 'e', 'f'];
+  buffer.append({ source: 'apk', data: '准备安装' });
+  devices.slice(0, 3).forEach(id => transfer(id, 0));
+  const logs = shallowReactive({ snapshot: buffer.snapshot() });
+  const scope = effectScope();
+  t.after(() => scope.stop());
+  const reading = scope.run(() => useLogReading(logs));
+  const publish = () => { logs.snapshot = buffer.snapshot(); return nextTick(); };
+  reading.pause('user');
+  transfer('a', 55);
+  await publish();
+  assert.equal(reading.pending.value, 0);
+  assert.equal(reading.snapshot.value.rows[1].percent, 55);
+  for (const id of devices) {
+    transfer(id, 100);
+    buffer.append({ source: 'apk', data: '[' + id + '] 安装成功' });
+  }
+  await publish();
+  const { rows } = reading.snapshot.value;
+  assert.equal(rows.filter(row => row.percent === 100).length, 6);
+  assert.equal(selectLogRows(rows, { source: 'apk', query: '安装成功' }).matches.length, 6);
+  reading.resume();
+  reading.pause('search');
+  buffer.append({ source: 'build', type: 'stdout', data: 'BUILD SUCCESSFUL' });
+  await publish();
+  assert.equal(reading.follow.value, false);
+  assert.equal(selectLogRows(reading.snapshot.value.rows, {}).visible.at(-1).source, 'build');
+});
+
+test('only an active drag or selection holds the document while the live buffer rolls over', async t => {
+  const buffer = createLogBuffer(1);
+  buffer.append({ data: 'selected' });
+  const logs = shallowReactive({ snapshot: buffer.snapshot() });
+  const scope = effectScope();
+  t.after(() => scope.stop());
+  const reading = scope.run(() => useLogReading(logs));
+  reading.dragging.value = true;
+  buffer.append({ data: 'new' });
+  logs.snapshot = buffer.snapshot();
+  await nextTick();
+  assert.equal(reading.snapshot.value.rows[0].content, 'selected');
+  reading.selectionCount.value = 1;
+  reading.dragging.value = false;
+  await nextTick();
+  assert.equal(reading.snapshot.value.rows[0].content, 'selected');
+  reading.selectionCount.value = 0;
+  await nextTick();
+  assert.equal(reading.snapshot.value.rows[0].content, 'new');
 });
 
 test('a reading snapshot keeps the same match when the live buffer rolls over, including a large batch', () => {

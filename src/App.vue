@@ -40,6 +40,7 @@
               @click="toggleChatGPTSettings">
               <img src="@/assets/codex-icon.png" alt="" /><span v-if="!compact">ChatGPT</span>
             </button>
+            <AppUpdate />
             <button class="theme-btn" :title="isDark ? '切换到亮色模式' : '切换到暗黑模式'"
               :aria-label="isDark ? '切换到亮色模式' : '切换到暗黑模式'" @click="toggleTheme">
               <BulbOutlined v-if="isDark" /><BulbFilled v-else />
@@ -69,8 +70,8 @@
                 </div>
               </div>
 
-              <div v-if="projectStore.isRunning" class="log-area">
-                <LogConsole ref="logConsole" @tools="openTools" />
+              <div id="workspace-panel" v-show="projectStore.isRunning" class="log-area">
+                <LogConsole v-if="projectStore.panelState !== 'closed'" ref="logConsole" @tools="openTools" />
               </div>
             </div>
             <DeviceTools v-if="tools" :key="tools.deviceId" v-bind="tools" :light="!isDark"
@@ -94,6 +95,7 @@ import { useSidebarDrag } from '@/composables/useSidebarDrag';
 import { compactWidth, expandedWidth } from '@/utils/sidebarDrag';
 import { useProjectStore } from '@/stores/project';
 import ProjectList from '@/components/ProjectList.vue';
+import AppUpdate from '@/components/AppUpdate.vue';
 import ProjectDetail from '@/components/ProjectDetail.vue';
 import DeviceManager from '@/components/DeviceManager.vue';
 import DevToolbox from '@/components/DevToolbox.vue';
@@ -336,7 +338,7 @@ async function handleAddProject({ key }) {
 .is-light .nav-settings .claude-logo img { filter: brightness(.3); }
 .nav-settings button:not(.theme-btn) { padding-inline: 8px; }
 .is-compact .nav-settings button { padding-inline: 0; }
-.nav-settings .theme-btn { margin-left: auto; }
+.nav-settings .update-control { margin-left: auto; }
 .sider-header { position: relative; padding-right: 56px; }
 .navigation .collapse-btn {
   position: absolute;
@@ -348,7 +350,7 @@ async function handleAddProject({ key }) {
 .is-compact .sider-header, .is-compact .nav-settings { flex-direction: column; padding-inline: 0; }
 .is-compact .sider-header { padding-top: 56px; }
 .is-compact .nav-add { padding-inline: 0; }
-.is-compact .theme-btn { margin-left: 0; }
+.is-compact .update-control { margin-left: 0; }
 
 .main-layout {
   background: #f0f2f5;
@@ -364,7 +366,7 @@ async function handleAddProject({ key }) {
 .workspace-content { height: 100%; }
 
 /* 分屏时留出右侧的日志末行、源码操作和终端光标。 */
-.android-workspace:has(.log-area) + .robot-launcher {
+.android-workspace:has(.function-area:not(.full-width)) + .robot-launcher {
   position: absolute;
   right: calc(50% + 24px);
   bottom: 12px;

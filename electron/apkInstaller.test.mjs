@@ -72,6 +72,13 @@ test('isolates device progress and distinguishes transfer, installation and laun
   assert.match(results[1].error, /INSTALL_FAILED/);
   assert.deepEqual(results.map(r => r.success), [false, false, true, true]);
   assert.deepEqual(results.map(r => r.launched), [undefined, undefined, false, true]);
+  const failures = events.filter(event => event.stage);
+  assert.equal(failures.length, 3);
+  for (const result of results.slice(0, 3)) {
+    const event = failures.find(entry => entry.deviceId === result.deviceId);
+    assert.equal(event.stage, result.success ? 'launchFailed' : 'failed');
+    assert.equal(event.error, result.error || result.launchError);
+  }
 });
 
 test('ignores late progress and keeps successful installation if cleanup fails', { timeout: 5000 }, async t => {

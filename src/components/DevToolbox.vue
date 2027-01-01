@@ -3,6 +3,8 @@
     <header class="ws-header">
       <h2 class="ws-heading"><InboxOutlined />Release 打包</h2>
       <div class="ws-actions">
+        <a-checkbox :checked="run.releaseAutoLaunch" :disabled="releaseBusy" @update:checked="run.setReleaseAutoLaunch"
+          title="同时适用于打包后安装和下方的 APK 安装">安装后启动</a-checkbox>
         <RunStopButton v-if="releaseAction" size="small" />
         <a-button v-else-if="projectPath" type="text" size="small" title="用 Gradle 重新检测签名配置"
           :loading="loadingReleaseInfo" :icon="h(ReloadOutlined)" :disabled="releaseBusy" @click="refreshReleaseProject(true)">刷新配置</a-button>
@@ -25,9 +27,9 @@
           <a-button title="一键 Release 打包" :loading="releaseAction === 'release'"
             :disabled="!projectPath || releaseBusy" @click="buildRelease(false)">仅打包</a-button>
           <a-button type="primary" :icon="h(RocketOutlined)" :loading="releaseAction === 'release-install'"
-            title="打包期间可修改勾选，开始安装时以最新勾选的在线设备为准"
+            title="打包期间可修改设备选择，开始安装时以最新勾选的在线设备为准"
             :disabled="!projectPath || !hasSelectedDevices || releaseBusy" @click="buildRelease(true)">
-            {{ releaseAction === 'release-install' && run.active.targetCount ? '安装并启动中' : '打包、安装并启动' }}{{ releaseCount ? `（${releaseCount} 台）` : '' }}
+            {{ buildInstallLabel }}{{ releaseCount ? `（${releaseCount} 台）` : '' }}
           </a-button>
         </div>
       </div>
@@ -49,8 +51,8 @@
                 @click="openMultiConnect">多连</a-button>
               <a-button type="primary" size="small" :icon="h(DownloadOutlined)"
                 :disabled="releaseBusy || !hasSelectedDevices || !canInstallReleaseApk(apk)"
-                :title="hasSelectedDevices ? '安装到已选设备并启动应用' : '请先选择设备'" @click="installReleaseApk(apk)">
-                安装{{ hasSelectedDevices ? `（${projectStore.selectedDevices.length} 台）` : '' }}
+                :title="hasSelectedDevices ? `在已选设备上${installLabel}应用` : '请先选择设备'" @click="installReleaseApk(apk)">
+                {{ installLabel }}{{ hasSelectedDevices ? `（${projectStore.selectedDevices.length} 台）` : '' }}
               </a-button>
             </div>
           </div>
@@ -66,11 +68,23 @@
           </div>
           <div v-if="apk.verification.reason" class="warning">{{ apk.verification.reason }}</div>
         </div>
-        <div v-if="visibleReleaseResult.installMessage" class="install-result" role="status" :class="visibleReleaseResult.installMessage.type">
-          <CheckCircleFilled v-if="visibleReleaseResult.installMessage.type === 'success'" />
-          <InfoCircleOutlined v-else />
-          {{ visibleReleaseResult.installMessage.text }}
+        <div v-if="installBatch" class="install-result">
+          <div class="install-summary" role="status">
+            <span>{{ run.active.stopping ? '正在停止…' : installLabel + '中' }}</span>
+            <span>已处理 {{ installBatch.rows.filter(row => row.finished).length }}/{{ installBatch.rows.length }} 台</span>
+          </div>
+          <div v-for="row in workingDevices" :key="row.deviceId" class="install-device">
+            <span class="ws-truncate" :title="row.deviceId">{{ row.label }}{{ row.label !== row.deviceId ? ' · ' + row.deviceId : '' }}</span>
+            <template v-if="row.stage === 'transfer'">
+              <progress :value="row.percent" max="100" :aria-label="row.deviceId + ' 传输进度'" />
+              <span>传输 {{ row.percent }}%</span>
+            </template>
+            <span v-else>{{ row.stage === 'install' ? '安装中' : '启动中' }}</span>
+          </div>
+          <InstallFeedback :rows="installBatch.rows" />
         </div>
+        <InstallFeedback v-else-if="visibleReleaseResult.installMessage" class="install-result"
+          :summary="visibleReleaseResult.installMessage" />
       </div>
     </div>
 
@@ -99,12 +113,13 @@ import { ref, computed, h, watch } from 'vue';
 import { message } from 'ant-design-vue';
 import {
   RocketOutlined, WifiOutlined,
-  CodeOutlined, ReloadOutlined, BranchesOutlined, CheckCircleFilled, InfoCircleOutlined,
+  CodeOutlined, ReloadOutlined, BranchesOutlined, CheckCircleFilled,
   SafetyCertificateOutlined, InboxOutlined, DownloadOutlined, CopyOutlined, FolderOpenOutlined,
   PlayCircleOutlined,
   PauseCircleOutlined
 } from '@ant-design/icons-vue';
 import RunStopButton from './RunStopButton.vue';
+import InstallFeedback from './InstallFeedback.vue';
 import { canInstallReleaseApk, useProjectRun } from '@/stores/projectRun';
 import { useDeviceLogs } from '@/stores/deviceLogs';
 import { useProjectStore } from '@/stores/project';
@@ -128,6 +143,11 @@ watch(multiConnectOpen, open => {
 // 状态
 const run = useProjectRun();
 const releaseAction = computed(() => run.active?.kind.startsWith('release') && run.sameProject ? run.active.kind : null);
+const installLabel = computed(() => run.releaseAutoLaunch ? '安装并启动' : '安装');
+const buildInstallLabel = computed(() => {
+  if (releaseAction.value === 'release-install' && run.active.targetCount) return installLabel.value + '中';
+  return run.releaseAutoLaunch ? '打包、安装并启动' : '打包并安装';
+});
 const releaseCount = computed(() => releaseAction.value === 'release-install' && run.active.targetCount
   ? run.active.targetCount : projectStore.selectedDevices.length);
 const releaseInfo = ref(null);
@@ -149,6 +169,8 @@ watch(() => [projectStore.onlineDevices, projectStore.selectedDevices.slice(), m
 const projectPath = computed(() => projectStore.selectedProject?.isApkOnly ? null : projectStore.selectedProject?.path);
 const releaseBusy = computed(() => !!run.active);
 const visibleReleaseResult = computed(() => run.releaseResult?.projectPath === projectPath.value ? run.releaseResult : null);
+const installBatch = computed(() => releaseAction.value && run.batches[0]?.id === run.active.id ? run.batches[0] : null);
+const workingDevices = computed(() => installBatch.value?.rows.filter(row => !row.finished && row.stage !== 'queued'));
 const releaseSigningVariants = computed(() => Object.entries(releaseInfo.value?.signing ?? {}));
 const signingStates = {
   detected: { label: '检测到签名配置', color: 'processing' },
@@ -301,6 +323,11 @@ async function startLogcat() {
 .apk-signature { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
 .apk-signature summary { cursor: pointer; color: var(--ws-accent); }
 .install-result { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--ws-line); }
+.install-summary, .install-device { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.install-summary { color: var(--ws-accent); }
+.install-device { margin-top: 5px; font: 12px/1.6 var(--ws-mono); }
+.install-device progress { width: 25%; height: 6px; margin-left: auto; accent-color: var(--ws-accent); }
+.install-device span:last-child { min-width: 70px; text-align: right; color: var(--ws-muted); }
 .install-result .anticon, .result-heading .anticon { margin-right: 4px; }
 .log-controls { flex: 1 1 320px; max-width: 394px; flex-wrap: nowrap; }
 .log-controls .ant-select { flex: 1; min-width: 0; }

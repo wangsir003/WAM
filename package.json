@@ -1,6 +1,6 @@
 {
   "name": "wam",
-  "version": "1.0.0",
+  "version": "1.1.0-rc.1",
   "description": "Windows Android-project Manager - 专为 Android 开发者设计的桌面应用",
   "main": "electron/main.js",
   "type": "module",
@@ -10,6 +10,9 @@
     "test": "node --test src/utils/classSearchEngine.test.mjs",
     "test:type": "node --test src/utils/projectTypeDetector.test.mjs",
     "test:git": "node --test electron/gitService.test.mjs",
+    "test:notebook": "node --test electron/notebook.test.mjs && vite build && electron tests/notebook.e2e.cjs",
+    "test:update": "node --test electron/appUpdate.test.mjs && vite build && electron tests/update.e2e.cjs",
+    "release:win": "vite build && electron-builder --win --x64 --publish never --config.directories.output=pkg/release --config.npmRebuild=false && node scripts/release-files.mjs",
     "test:robot-setup": "node --test electron/robotSetupService.test.mjs electron/robotSetupIpc.test.mjs",
     "test:all": "node --test \"src/utils/*.test.mjs\" \"electron/*.test.mjs\"",
     "preview": "vite preview",
@@ -32,19 +35,13 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "@ant-design/icons-vue": "^7.0.1",
-    "@xterm/addon-fit": "^0.11.0",
-    "@xterm/xterm": "^6.0.0",
     "adm-zip": "^0.6.0",
-    "ant-design-vue": "^4.1.0",
     "app-info-parser": "^1.1.6",
     "node-pty": "1.1.0",
-    "pinia": "^2.1.7",
-    "toml-eslint-parser": "0.10.0",
-    "vue": "^3.4.0",
-    "vuedraggable": "^4.1.0"
+    "toml-eslint-parser": "0.10.0"
   },
   "devDependencies": {
+    "@ant-design/icons-vue": "^7.0.1",
     "@codemirror/lang-java": "^6.0.3",
     "@codemirror/language": "^6.13.1",
     "@codemirror/legacy-modes": "^6.5.5",
@@ -53,12 +50,18 @@
     "@codemirror/theme-one-dark": "^6.1.3",
     "@codemirror/view": "^6.44.5",
     "@vitejs/plugin-vue": "^5.0.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "ant-design-vue": "^4.1.0",
     "concurrently": "^8.2.2",
     "electron": "^28.3.3",
     "electron-builder": "^24.9.0",
+    "pinia": "^2.1.7",
     "png-to-ico": "^3.0.1",
     "sharp": "^0.35.3",
     "vite": "^5.0.0",
+    "vue": "^3.4.0",
+    "vuedraggable": "^4.1.0",
     "wait-on": "^7.2.0"
   },
   "build": {
@@ -74,9 +77,9 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "!electron/**/*.test.mjs",
       "package.json",
       "!**/*.map",
-      "!node_modules/{@ant-design,@vue,@xterm,ant-design-vue,vue,vue-demi,vuedraggable,pinia}/**",
       "!node_modules/node-pty/{deps,src,third_party,build,scripts,typings,node_modules}/**",
       "!node_modules/node-pty/prebuilds/!(win32-x64)/**",
       "!src/**",
@@ -111,6 +114,7 @@
       }
     ],
     "win": {
+      "electronLanguages": ["zh-CN", "zh-TW", "en-US"],
       "target": [
         {
           "target": "nsis",
@@ -129,6 +133,7 @@
       "artifactName": "${productName}-${version}-${os}-${arch}.${ext}"
     },
     "nsis": {
+      "include": "installer/notebook.nsh",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "perMachine": false,

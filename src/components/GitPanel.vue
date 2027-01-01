@@ -204,6 +204,7 @@ import {
   PushpinOutlined
 } from '@ant-design/icons-vue';
 import { useProjectStore } from '@/stores/project';
+import { hasGit } from '@/utils/projectPanel';
 import GitCommitTree from './GitCommitTree.vue';
 import GitBranchDialog from './GitBranchDialog.vue';
 
@@ -261,8 +262,11 @@ const historyLoading = ref('');
 const historyError = ref('');
 let historyRequest = 0;
 
-// 计算属性
-const project = computed(() => projectStore.selectedProject);
+// KeepAlive 保留终端期间，后台监听也只能读取有效的仓库。
+const project = computed(() => {
+  const selected = projectStore.selectedProject;
+  return hasGit(selected) ? selected : null;
+});
 
 
 // 未暂存的更改

@@ -2,6 +2,20 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 // 暴露安全的 API 给渲染进程
 contextBridge.exposeInMainWorld('electronAPI', {
+  appUpdate: action => ipcRenderer.invoke('app-update', action),
+  onAppUpdateProgress: callback => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('app-update-progress', listener);
+    return () => ipcRenderer.removeListener('app-update-progress', listener);
+  },
+  notebook: (action, input) => ipcRenderer.invoke('notebook', action, input),
+  setNotebookDirty: dirty => ipcRenderer.send('notebook-dirty', dirty),
+  onNotebookClose: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('notebook-close', listener);
+    return () => ipcRenderer.removeListener('notebook-close', listener);
+  },
+
   // 文件/文件夹选择
   selectProjectFolder: () => ipcRenderer.invoke('select-project-folder'),
   selectApkFile: () => ipcRenderer.invoke('select-apk-file'),

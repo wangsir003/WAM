@@ -55,9 +55,12 @@ for (const channel of ['build-project', 'build-release']) {
     t.after(() => rm(dir, { recursive: true, force: true }));
     await writeFile(join(dir, 'gradlew.bat'), '@echo off\r\n"' + process.execPath + '" wait.cjs\r\n');
     await writeFile(join(dir, 'wait.cjs'), 'console.log(process.pid); setTimeout(() => {}, 15000)');
-    const log = once(sender, 'log-output');
     const task = invoke(channel, dir, 'gradle');
-    const [entry] = await log;
+    assert.deepEqual(entries[0], { source: 'build', type: 'info',
+      data: channel === 'build-release' ? '开始 Release 打包…' : '开始 Debug 编译…' });
+    const [entry] = await once(sender, 'log-output');
+    assert.equal(entry.source, 'build');
+    assert.equal(entry.stream, true);
     assert.equal(invoke('stop-project-run', 'gradle'), true);
     const pid = Number(entry.data.trim());
     assert.ok(Number.isSafeInteger(pid) && pid > 0);

@@ -137,11 +137,11 @@ export async function installApk({ apkPath, devices, autoLaunch, packageName, co
         } else if (result.success) {
           result.launched = false;
           result.launchError = error.message;
-          log('warning', `⚠ 启动应用失败：${error.message}`);
+          log('warning', `⚠ 启动应用失败：${error.message}`, { deviceId, stage: 'launchFailed', error: error.message });
           update('launchFailed', { error: error.message });
         } else {
           result.error = error.message;
-          log('error', `✗ 安装失败：${error.message}`);
+          log('error', `✗ 安装失败：${error.message}`, { deviceId, stage: 'failed', error: error.message });
           update('failed', { error: error.message });
         }
       } finally {

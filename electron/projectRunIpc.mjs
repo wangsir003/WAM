@@ -32,6 +32,8 @@ export function registerProjectRunIpc({ ipcMain, findLatestApk, readAppInfo, lau
         if (!sender.isDestroyed()) sender.send('log-output', { source, ...entry });
       };
       try {
+        // Gradle 启动、等待守护进程时可能暂时没有标准输出。
+        if (source === 'build') send({ type: 'info', data: '开始 ' + label + '…' });
         const result = await execute(input, signal, entry => {
           // 允许最终的停止提示覆盖同一条传输进度。
           if (!signal.aborted || (entry.progressId && entry.type === 'warning')) send(entry);

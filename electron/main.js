@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, safeStorage } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, safeStorage, net } from 'electron';
 import { createProviderProfiles } from './providerProfiles.mjs';
 import { spawn, exec, execFile } from 'child_process';
 import { createClaudeLauncher } from './claudeLaunch.mjs';
@@ -27,6 +27,8 @@ import { registerDevicePageIpc, readPage } from './devicePage.mjs';
 import { registerProjectRunIpc } from './projectRunIpc.mjs';
 import { registerRobotSetupIpc } from './robotSetupIpc.mjs';
 import { registerRobotNotesIpc } from './robotNotesIpc.mjs';
+import { registerNotebook } from './notebookIpc.mjs';
+import { registerAppUpdate } from './appUpdateIpc.mjs';
 import { registerProjectTerminal } from './projectTerminal.mjs';
 import {
   buildScanTargets,
@@ -283,7 +285,10 @@ function createWindow() {
   mainWindow.webContents.once('destroyed', logSessions.stopAll);
   const indexPath = join(__dirname, '../dist/index.html');
   const devUrl = 'http://localhost:5888/';
-  registerProjectTerminal(mainWindow.webContents, isDev ? devUrl : pathToFileURL(indexPath).href);
+  const entry = isDev ? devUrl : pathToFileURL(indexPath).href;
+  registerProjectTerminal(mainWindow.webContents, entry);
+  const notebookDirty = registerNotebook({ app, window: mainWindow, entry, dialog, shell });
+  registerAppUpdate({ app, window: mainWindow, entry, net, shell, notebookDirty });
 
   // 添加错误处理
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {

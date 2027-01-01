@@ -1,6 +1,6 @@
-import { onScopeDispose, ref, shallowRef } from 'vue';
+import { onScopeDispose, ref } from 'vue';
 import { defineStore } from 'pinia';
-import { useProjectStore, isOnline } from './project.js';
+import { useProjectStore } from './project.js';
 
 export const DEVICE_REFRESH_MS = 5000;
 
@@ -9,7 +9,6 @@ export const useDeviceRefresh = defineStore('deviceRefresh', () => {
   const project = useProjectStore();
   const error = ref('');
   const checkedAt = ref(0);
-  const disconnected = shallowRef([]);
   let active = false;
   let timer;
   let pending;
@@ -18,14 +17,10 @@ export const useDeviceRefresh = defineStore('deviceRefresh', () => {
 
   function apply(devices) {
     const incoming = new Map(devices.map(device => [device.id, device]));
-    const lost = disconnected.value.filter(device => !incoming.has(device.id) || incoming.get(device.id).status === 'offline');
     const next = [];
-    // 保持原有顺序，只有新接入的设备追加到末尾。
+    // 复用未变化的设备。仅在列表有变化时由项目状态重新匹配序号、排序。
     for (const previous of project.devices) {
       const device = incoming.get(previous.id);
-      if ((!device || device.status === 'offline') && isOnline(previous)) {
-        lost.push(previous);
-      }
       if (!device) continue;
       incoming.delete(device.id);
       if (device.model === device.id && previous.model) device.model = previous.model;
@@ -36,9 +31,6 @@ export const useDeviceRefresh = defineStore('deviceRefresh', () => {
     next.push(...incoming.values());
     if (next.length !== project.devices.length || next.some((device, i) => device !== project.devices[i])) {
       project.setDevices(next);
-    }
-    if (lost.length !== disconnected.value.length || lost.some((device, i) => device !== disconnected.value[i])) {
-      disconnected.value = lost;
     }
     error.value = '';
     checkedAt.value = Date.now();
@@ -102,10 +94,6 @@ export const useDeviceRefresh = defineStore('deviceRefresh', () => {
     document.removeEventListener('visibilitychange', resume);
   }
 
-  function dismiss(ids) {
-    disconnected.value = ids ? disconnected.value.filter(device => !ids.includes(device.id)) : [];
-  }
-
   onScopeDispose(stop);
-  return { start, stop, refresh, error, checkedAt, disconnected, dismiss };
+  return { start, stop, refresh, error, checkedAt };
 });

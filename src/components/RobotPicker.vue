@@ -61,7 +61,7 @@
         </footer>
       </section>
     </template>
-    <a-button title="选择机器人序号" class="robot-trigger">{{ number !== '' ? '序号 ' + number : '序号' }}<DownOutlined /></a-button>
+    <a-button title="选择机器人序号" class="robot-trigger">序号 <b v-if="number !== ''">{{ number }}</b><DownOutlined /></a-button>
   </a-popover>
 </template>
 
@@ -170,6 +170,7 @@ async function browse(ip, port = '') {
 
 <style scoped>
 .robot-trigger :deep(.anticon) { font-size: 10px; }
+.robot-trigger b { color: var(--ws-number-bg); font-size: 14px; font-variant-numeric: tabular-nums; }
 .robot-picker { width: min(388px, 83vw); max-height: calc(100vh - 76px); overflow: auto; overscroll-behavior: contain; padding: 3px; }
 header, footer, .switch, .identity, .edit-note { display: flex; align-items: center; gap: 8px; }
 header { margin-bottom: 12px; }

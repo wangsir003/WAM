@@ -25,11 +25,15 @@ function setup(t) {
     buildRelease: compile,
     installApk: async (path, devices, autoLaunch, pkg, id) => {
       installs.push({ path, devices, autoLaunch, pkg, id });
-      return devices.map(deviceId => ({ deviceId, success: true, launched: true }));
+      return devices.map(deviceId => ({ deviceId, success: true, ...(autoLaunch && { launched: true }) }));
     },
     stopProjectRun: async id => stops.push(id)
   };
-  globalThis.localStorage = { getItem() {}, setItem() {} };
+  const storage = new Map();
+  globalThis.localStorage = {
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, String(value))
+  };
   globalThis.window = { electronAPI: api };
   t.after(() => {
     delete globalThis.window;
@@ -119,6 +123,60 @@ test('Release respects build-only, signature mismatch and multiple APK safeguard
   assert.equal(installs[0].path, 'second.apk');
 });
 
+test('both Release actions share a remembered launch setting without changing Debug or standalone APKs', async t => {
+  const { runs, build, result, installs } = setup(t);
+  build.resolve(result);
+  const apk = result.apks[0];
+  assert.equal(runs.releaseAutoLaunch, true);
+  runs.setReleaseAutoLaunch(false);
+  assert.equal(useProjectRun(createPinia()).releaseAutoLaunch, false);
+  for (const kind of ['release-install', 'release-apk']) {
+    const summary = await runs.start(kind, { apk });
+    assert.equal(installs.at(-1).autoLaunch, false);
+    assert.equal(summary.type, 'success');
+    assert.equal(summary.text, '已安装 1/1 台');
+    assert.equal(summary.failed, 0);
+    assert.deepEqual(runs.releaseResult.installMessage, summary);
+    assert.equal(runs.batches[0].rows[0].stage, 'done');
+  }
+  for (const kind of ['debug', 'apk']) {
+    assert.equal((await runs.start(kind, { apk })).text, '已安装并启动 1/1 台');
+    assert.equal(installs.at(-1).autoLaunch, true);
+  }
+  runs.setReleaseAutoLaunch(true);
+  assert.equal((await runs.start('release-apk', { apk })).text, '已安装并启动 1/1 台');
+  assert.equal(installs.at(-1).autoLaunch, true);
+});
+
+test('install-only batches report failures and retry with the original launch setting', async t => {
+  const { api, project, runs, result, build } = setup(t);
+  const calls = [];
+  let progress;
+  api.onInstallProgress = fn => { progress = fn; };
+  api.installApk = async (path, devices, autoLaunch, pkg, runId) => {
+    calls.push({ devices, autoLaunch });
+    progress({ runId, file: { size: 100, mtimeMs: 42 } });
+    assert.doesNotMatch(runs.status, /启动/);
+    if (calls.length > 1) return [{ deviceId: 'b', success: true }];
+    assert.doesNotMatch(runs.releaseResult.installMessage.text, /启动/);
+    return [{ deviceId: 'a', success: true }, { deviceId: 'b', success: false }, { deviceId: 'c', cancelled: true }];
+  };
+  project.selectAllDevices();
+  runs.setReleaseAutoLaunch(false);
+  build.resolve(result);
+  const summary = await runs.start('release-install');
+  assert.equal(summary.type, 'warning');
+  assert.equal(summary.text, '共 3 台 · 安装成功 1 台 · 失败 1 台 · 取消 1 台（b 安装失败）');
+  const previous = runs.batches[0];
+  assert.deepEqual(previous.rows.map(row => row.stage), ['done', 'failed', 'cancelled']);
+  runs.setReleaseAutoLaunch(true);
+  const retry = await runs.start('retry', { previous, apk: previous.apk, retryIds: ['b'] });
+  assert.deepEqual(calls[1], { devices: ['b'], autoLaunch: false });
+  assert.equal(retry.text, '本次重试 · 共 1 台 · 安装成功 1 台 · 失败 0 台');
+  assert.equal(runs.releaseResult.installMessage.counts, '共 3 台 · 安装成功 2 台 · 失败 0 台 · 取消 1 台');
+  assert.equal(previous.summary.failed, 1);
+});
+
 test('installation freezes its selection, rejects concurrent runs and ignores late success on stop', async t => {
   const { api, project, runs, build, result, stops } = setup(t);
   const installing = deferred();
@@ -171,4 +229,73 @@ test('task progress is scoped to one run and retry targets only selected failure
   project.selectProject(2);
   await runs.start('retry', { previous: batch, apk: batch.apk, retryIds: ['b'] });
   assert.equal(calls.length, 2);
+});
+
+test('a mixed batch keeps names after disconnection and counts installation separately from launch', async t => {
+  const { api, project, runs, result, build } = setup(t);
+  const ids = ['10.100.0.252:5555', '10.100.1.156:5555', '10.100.2.60:5555', 'usb'];
+  project.setDevices(ids.map(id => ({ id, model: 'Android' })));
+  project.setDeviceName(ids[1], '前台');
+  project.selectAllDevices();
+  let progress;
+  api.onInstallProgress = fn => { progress = fn; };
+  api.installApk = async (path, devices, autoLaunch, pkg, runId) => {
+    const error = 'Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]';
+    progress({ runId, deviceId: ids[1], stage: 'failed', error });
+    const row = runs.batches[0].rows.find(item => item.deviceId === ids[1]);
+    assert.match(row.hint, /空间不足/);
+    assert.equal(runs.batches[0].summary, undefined);
+    project.setDevices([]);
+    return [
+      { deviceId: ids[0], success: true, launched: true },
+      { deviceId: ids[1], success: false, error },
+      { deviceId: ids[2], success: true, launched: false, launchError: '没有可用的桌面入口' },
+      { deviceId: ids[3], cancelled: true }
+    ];
+  };
+  build.resolve(result);
+  const summary = await runs.start('release-install');
+  assert.equal(summary.type, 'warning');
+  assert.equal(summary.installed, 2);
+  assert.equal(summary.failed, 1);
+  assert.equal(summary.launchFailed, 1);
+  assert.equal(summary.cancelled, 1);
+  assert.match(summary.text, /12号 · 前台 安装失败、17号 启动失败/);
+  assert.deepEqual(summary.issues.map(row => row.deviceId), ids.slice(1, 3));
+  assert.match(summary.issues[0].error, /INSTALL_FAILED_INSUFFICIENT_STORAGE/);
+  assert.match(summary.issues[1].hint, /桌面入口/);
+  assert.equal(runs.releaseResult.installMessage, summary);
+});
+
+test('successful, rejected and incomplete batches always report actual target counts', async t => {
+  const { api, project, runs, result } = setup(t);
+  project.selectAllDevices();
+  const install = () => runs.start('apk', { apk: result.apks[0] });
+  const success = await install();
+  assert.equal(success.counts, '共 3 台 · 安装成功 3 台 · 失败 0 台 · 已启动 3 台');
+  api.installApk = async () => ({ success: false, error: '原 APK 文件已变化，请重新选择安装包' });
+  const rejected = await install();
+  assert.equal(rejected.type, 'error');
+  assert.equal(rejected.failed, 3);
+  assert.match(rejected.issues[0].hint, /重新选择安装包/);
+  api.installApk = async () => [{ deviceId: 'a', success: true, launched: true }];
+  const incomplete = await install();
+  assert.equal(incomplete.failed, 2);
+  assert.equal(incomplete.installed, 1);
+  assert.equal(incomplete.cancelled, 0);
+});
+
+test('stopping a batch keeps confirmed installs and separates cancellation during launch', async t => {
+  const { project, api, runs, result } = setup(t);
+  project.selectAllDevices();
+  let progress;
+  api.onInstallProgress = fn => { progress = fn; };
+  api.installApk = async (path, devices, autoLaunch, pkg, runId) => {
+    progress({ runId, deviceId: 'a', stage: 'done' });
+    progress({ runId, deviceId: 'b', stage: 'launch' });
+    return { success: false, cancelled: true };
+  };
+  const summary = await runs.start('apk', { apk: result.apks[0] });
+  assert.match(summary.counts, /已停止.*安装成功 2 台.*失败 0 台.*取消 1 台.*已启动 1 台.*取消启动 1 台/);
+  assert.equal(summary.issues.length, 0);
 });

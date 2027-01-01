@@ -15,6 +15,8 @@
   --ws-warn: #f3ba67;
   --ws-danger: #ff858b;
   --ws-selected: #1c2c40;
+  --ws-number-bg: #67e4df;
+  --ws-number-fg: #073437;
   --ws-mono: 'Cascadia Mono', Consolas, monospace;
   --ws-logo: brightness(0) invert(0.87);
   background: var(--ws-canvas);
@@ -36,6 +38,8 @@
   --ws-warn: #9a5b00;
   --ws-danger: #c02e3c;
   --ws-selected: #edf5ff;
+  --ws-number-bg: #007573;
+  --ws-number-fg: #fff;
   --ws-logo: brightness(0) opacity(.72);
 }
 

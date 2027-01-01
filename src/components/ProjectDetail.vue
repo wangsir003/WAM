@@ -16,20 +16,6 @@
         </span>
       </button>
 
-      <div class="ws-actions shortcuts">
-        <a-button type="text" class="install-center" title="安装任务与并发设置" aria-label="安装任务"
-          :icon="h(UnorderedListOutlined)" @click="showTasks = true">任务</a-button>
-        <a-button type="text" class="tree-view-btn" title="查看类结构" aria-label="查看类结构"
-          :disabled="!project || project.isApkOnly" :icon="h(ApartmentOutlined)" @click="openClassTree" />
-        <a-button type="text" class="git-view-btn" title="Git 更改、提交树和终端"
-          :disabled="!hasGit" :icon="h(BranchesOutlined)" @click="openGitPanel">Git</a-button>
-        <a-button type="text" class="claude-ai-btn" title="打开 Claude AI" :disabled="!project" @click="openClaude">
-          <img src="@/assets/claude-icon.png" alt="Claude AI" />
-        </a-button>
-        <a-button type="text" class="codex-btn" title="打开 Codex" @click="openCodeX">
-          <img src="@/assets/codex-icon.png" alt="Codex" />
-        </a-button>
-      </div>
       <div class="ws-actions run-actions">
         <RunStopButton v-if="run.active" />
         <div v-else class="run-group">
@@ -46,28 +32,51 @@
           title="启动设备上已安装的应用" @click="launchApp">启动应用</a-button>
         <a-button type="text" v-if="!capture" :icon="h(FileTextOutlined)" :disabled="!hasSelectedDevices" @click="captureLog">抓取日志</a-button>
         <a-button v-else danger :loading="capture.stopping" @click="logs.stop('capture')">停止抓取</a-button>
-        <a-dropdown v-if="project" :trigger="['click']" placement="bottomRight">
-          <a-button type="text" class="manage-app" title="管理已选设备上的应用" aria-label="更多应用操作">
+        <a-dropdown :trigger="['click']" placement="bottomRight">
+          <a-button type="text" class="manage-app" title="安装任务、开发工具和应用管理" aria-label="更多操作">
             更多 <DownOutlined />
           </a-button>
           <template #overlay>
-            <a-menu @click="performAppOperation($event.key)">
-              <a-menu-item key="clear" danger :disabled="!canManage"><ClearOutlined /> 清除应用数据</a-menu-item>
-              <a-menu-item key="stop" :disabled="!canManage"><CloseCircleOutlined /> 强杀应用</a-menu-item>
-              <a-menu-divider />
-              <a-menu-item key="uninstall" danger :disabled="!canManage"><DeleteOutlined /> 卸载应用</a-menu-item>
+            <a-menu>
+              <a-menu-item key="tasks" title="安装任务与并发设置" @click="run.tasksOpen = true">
+                <UnorderedListOutlined /> 安装任务
+              </a-menu-item>
+              <a-menu-item key="claude" :disabled="!project" @click="openClaude">
+                <img class="tool-icon" :class="{ light }" src="@/assets/claude-icon.png" alt="" /> 打开 Claude
+              </a-menu-item>
+              <a-menu-item key="codex" @click="openCodeX">
+                <img class="tool-icon" :class="{ light }" src="@/assets/codex-icon.png" alt="" /> 打开 Codex
+              </a-menu-item>
+              <template v-if="project">
+                <a-menu-divider />
+                <a-menu-item key="clear" danger :disabled="!canManage" @click="performAppOperation('clear')"><ClearOutlined /> 清除应用数据</a-menu-item>
+                <a-menu-item key="stop" :disabled="!canManage" @click="performAppOperation('stop')"><CloseCircleOutlined /> 强杀应用</a-menu-item>
+                <a-menu-item key="uninstall" danger :disabled="!canManage" @click="performAppOperation('uninstall')"><DeleteOutlined /> 卸载应用</a-menu-item>
+              </template>
             </a-menu>
           </template>
         </a-dropdown>
       </div>
+      <button type="button" class="panel-toggle" aria-controls="workspace-panel"
+        :aria-expanded="projectStore.isRunning" :aria-label="projectStore.isRunning ? '收起右侧面板' : '打开右侧面板'"
+        :title="projectStore.isRunning ? '收起右侧面板' : '打开右侧面板 · 运行日志、类树、Git、记事本'"
+        @click="projectStore.togglePanel()">
+        <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <rect x="1.75" y="3" width="16.5" height="14" rx="2.5" />
+          <path d="M12 3v14" />
+          <path v-if="projectStore.isRunning" d="M13 4h3q1.25 0 1.25 1.5v9q0 1.5-1.25 1.5h-3Z" fill="currentColor" stroke="none" />
+        </svg>
+        面板
+      </button>
     </div>
 
-    <InstallTasks v-if="showTasks" :light="light" @close="showTasks = false" />
-    <button v-if="run.active" class="run-status" title="查看安装任务" @click="showTasks = true">
+    <InstallTasks v-if="run.tasksOpen" :light="light" @close="run.tasksOpen = false" />
+    <button v-if="run.active" class="run-status" title="查看安装任务" @click="run.tasksOpen = true">
       <LoadingOutlined />
       <span class="ws-truncate" :title="run.active.title">{{ run.active.title }}</span>
       <span>{{ run.status }} ›</span>
     </button>
+    <InstallFeedback v-if="localBatch" class="project-install" :rows="localBatch.rows" :summary="localBatch.summary" />
     <div v-if="capture" class="capture-state">
       <span class="ws-dot"></span>
       <span class="ws-truncate" :title="capture.savePath">{{ capture.starting ? '准备抓取' : '正在抓取' }} · {{ capture.packageName }} · {{ capture.deviceId }}</span>
@@ -88,11 +97,12 @@
 import { ref, computed, h, defineAsyncComponent } from 'vue';
 import { message, Modal } from 'ant-design-vue';
 import {
-  UploadOutlined, CopyOutlined, FolderOpenOutlined, BranchesOutlined, ClearOutlined, CloseCircleOutlined,
-  DeleteOutlined, DownOutlined, FileTextOutlined, ApartmentOutlined, PlayCircleOutlined, AndroidFilled,
+  UploadOutlined, CopyOutlined, FolderOpenOutlined, ClearOutlined, CloseCircleOutlined,
+  DeleteOutlined, DownOutlined, FileTextOutlined, PlayCircleOutlined, AndroidFilled,
   CaretRightFilled, LoadingOutlined, UnorderedListOutlined
 } from '@ant-design/icons-vue';
 import RunStopButton from './RunStopButton.vue';
+import InstallFeedback from './InstallFeedback.vue';
 import { useProjectRun } from '@/stores/projectRun';
 import { useDeviceLogs } from '@/stores/deviceLogs';
 import { useProjectStore } from '@/stores/project';
@@ -100,7 +110,6 @@ import { projectTitle } from '@/utils/projectNavigation';
 
 defineProps({ light: Boolean });
 const InstallTasks = defineAsyncComponent(() => import('./InstallTasks.vue'));
-const showTasks = ref(false);
 const projectStore = useProjectStore();
 const run = useProjectRun();
 const launching = ref(false);
@@ -109,7 +118,11 @@ const capture = computed(() => logs.active.capture);
 const detailExpanded = ref(false); // 默认收起
 
 const project = computed(() => projectStore.selectedProject);
-const hasGit = computed(() => !!(project.value?.gitBranch || project.value?.gitRemote));
+const localBatch = computed(() => {
+  const latest = run.batches[0];
+  if (!latest || latest.kind.startsWith('release') || (run.active && run.active.id !== latest.id)) return;
+  if (latest.projectId === project.value?.id && latest.path === project.value?.path) return latest;
+});
 const hasSelectedDevices = computed(() => projectStore.selectedDevices.length > 0);
 const canLaunch = computed(() => hasSelectedDevices.value && !!(project.value?.packageName || project.value?.isApkOnly));
 
@@ -404,43 +417,6 @@ async function openCodeX() {
   }
 }
 
-// 打开类树结构
-function openClassTree() {
-  if (!project.value) {
-    message.warning('请先选择一个项目');
-    return;
-  }
-
-  if (project.value.isApkOnly) {
-    message.warning('APK 项目不支持查看类结构');
-    return;
-  }
-
-  // 切换到类树tab
-  projectStore.setActiveLogTab('classTree');
-  // 设置运行状态，显示右侧区域
-  projectStore.setRunning(true);
-
-  message.success(`正在加载 ${project.value.appName || project.value.customName} 的类结构...`);
-}
-
-// 打开 Git 面板
-function openGitPanel() {
-  if (!project.value) {
-    message.warning('请先选择一个项目');
-    return;
-  }
-
-  if (!hasGit.value) {
-    message.warning('该项目未关联 Git 仓库');
-    return;
-  }
-
-  // 切换到Git tab
-  projectStore.setActiveLogTab('git');
-  // 设置运行状态，显示右侧区域
-  projectStore.setRunning(true);
-}
 </script>
 
 <style scoped>
@@ -478,7 +454,7 @@ function openGitPanel() {
   color: var(--ws-good);
   background: color-mix(in srgb, var(--ws-good) 12%, transparent);
 }
-.headline { display: grid; min-width: 0; }
+.headline { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .project-name { display: flex; align-items: center; gap: 8px; font-size: 18px; color: var(--ws-title); }
 .project-name .anticon { font-size: 11px; color: var(--ws-muted); transition: transform .18s; }
 .identity:enabled:hover .project-name { color: var(--ws-accent); }
@@ -498,6 +474,7 @@ function openGitPanel() {
   border-top: 1px solid var(--ws-line); font-size: 12px; color: var(--ws-accent);
 }
 .run-status .ws-truncate { color: var(--ws-title); }
+.project-install { border-top: 1px solid var(--ws-line); padding: 10px var(--ws-pad); }
 .run-status > :last-child { margin-left: auto; flex: none; }
 .project-grid .icon-run-button:not(:disabled) {
   background: #197952;
@@ -507,21 +484,22 @@ function openGitPanel() {
 .project-grid .icon-run-button:not(:disabled):hover { background: #209c6b; color: white; }
 .run-group .icon-stop-button:not(:disabled) { color: var(--ws-danger); }
 .stop-square { display: inline-block; width: 12px; height: 12px; border-radius: 3px; background: currentColor; }
-.shortcuts { grid-area: tools; justify-self: end; gap: 2px; }
-.ws-panel .shortcuts .ant-btn { padding-inline: 8px; color: var(--ws-muted); }
-.shortcuts .git-view-btn { margin-right: 6px; position: relative; }
-.shortcuts .git-view-btn::after {
-  content: ''; position: absolute; right: -5px; width: 1px; height: 16px; background: var(--ws-line);
+.panel-toggle {
+  grid-area: tools; justify-self: end; display: inline-flex; align-items: center; gap: 6px;
+  height: 32px; padding: 0 10px; border: 1px solid var(--ws-outline); border-radius: 6px;
+  color: var(--ws-body); background: transparent; font-size: 13px; cursor: pointer;
 }
-.shortcuts img { width: 17px; height: 17px; filter: var(--ws-logo); object-fit: contain; }
-.shortcuts .ant-btn { display: inline-flex; align-items: center; justify-content: center; }
+.panel-toggle:hover { color: var(--ws-accent); background: var(--ws-raised); border-color: var(--ws-accent); }
+.panel-toggle[aria-expanded="true"] { color: var(--ws-accent); background: var(--ws-selected); border-color: transparent; }
+.tool-icon { width: 14px; height: 14px; vertical-align: -2px; object-fit: contain; filter: brightness(0) invert(.87); }
+.tool-icon.light { filter: brightness(0) opacity(.75); }
 .project-info { border-top: 1px solid var(--ws-line); padding: 10px var(--ws-pad); }
 .project-info > div, .capture-state { display: flex; align-items: center; gap: 8px; min-height: 30px; }
 .project-info .ws-subtle { flex: 0 0 62px; }
 .value { font: 13px/1.5 var(--ws-mono); overflow-wrap: anywhere; user-select: text; }
 .capture-state { padding: 8px var(--ws-pad); color: var(--ws-danger); border-top: 1px solid var(--ws-line); font-size: 12px; }
 .capture-state > :last-child { margin-left: auto; flex: none; font-family: var(--ws-mono); }
-@container workspace (min-width: 1030px) {
+@container workspace (min-width: 900px) {
   .project-grid { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "identity run tools"; gap: 16px; }
 }
 @container workspace (max-width: 620px) {
@@ -536,6 +514,5 @@ function openGitPanel() {
   .run-actions { gap: 2px; }
   .project-name { font-size: 16px; }
   .run-actions .ant-btn-text:not(.ant-btn-icon-only) { padding-inline: 5px; }
-  .ws-panel .shortcuts .ant-btn { padding-inline: 5px; }
 }
 </style>

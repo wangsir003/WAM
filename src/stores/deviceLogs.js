@@ -1,7 +1,7 @@
 import { computed, nextTick, onScopeDispose, reactive, ref } from 'vue';
 import { defineStore } from 'pinia';
 import { message, Modal } from 'ant-design-vue';
-import { useProjectStore } from './project';
+import { useProjectStore } from './project.js';
 
 export const useDeviceLogs = defineStore('deviceLogs', () => {
   const project = useProjectStore();
@@ -36,7 +36,7 @@ export const useDeviceLogs = defineStore('deviceLogs', () => {
   async function start(kind, options) {
     if (active[kind]) return;
     const id = crypto.randomUUID();
-    active[kind] = { ...options, id, stopping: false, starting: true };
+    active[kind] = { ...options, id, projectId: project.selectedProject?.id, stopping: false, starting: true };
     if (kind === 'monitor') {
       project.setRunning(true);
       project.switchToRunLog();

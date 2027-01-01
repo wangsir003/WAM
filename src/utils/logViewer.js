@@ -144,6 +144,9 @@ export function createLogViewer(parent, { onScroll, onSelect, isFollowing }) {
       view.dispatch({ changes });
     },
     scrollTo,
+    clearSelection() {
+      view.dispatch({ selection: { anchor: view.state.selection.main.head } });
+    },
     selectedText() { return selectedLogText(view.state); },
     setWrap(value) {
       view.dispatch({ effects: wrapping.reconfigure(value ? EditorView.lineWrapping : []) });

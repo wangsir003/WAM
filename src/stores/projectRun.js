@@ -2,21 +2,16 @@ import { computed, nextTick, ref } from 'vue';
 import { defineStore } from 'pinia';
 import { useProjectStore } from './project.js';
 import { projectTitle } from '../utils/projectNavigation.js';
+import { installHint, isInstallIssue, summarizeInstall } from '../utils/installFeedback.js';
 
 export function canInstallReleaseApk(apk) {
   return ['matched', 'signed', 'unavailable'].includes(apk.signing);
 }
 
-function installSummary(outcomes) {
-  const cancelled = outcomes.filter(item => item.cancelled).length;
-  const failed = outcomes.filter(item => !item.success && !item.cancelled).map(item => item.deviceId);
-  const launchFailed = outcomes.filter(item => item.success && !item.launched).map(item => item.deviceId);
-  const launched = outcomes.filter(item => item.launched).length;
-  const details = [`已安装并启动 ${launched}/${outcomes.length} 台`];
-  if (cancelled) details.push(`取消 ${cancelled} 台`);
-  if (failed.length) details.push(`安装失败：${failed.join('、')}`);
-  if (launchFailed.length) details.push(`已安装，启动失败：${launchFailed.join('、')}`);
-  return { type: launched === outcomes.length ? 'success' : 'warning', text: details.join('；') };
+function installStage(result, autoLaunch) {
+  if (result.cancelled) return 'cancelled';
+  if (!result.success) return 'failed';
+  return autoLaunch && !result.launched ? 'launchFailed' : 'done';
 }
 
 // 日志面板可随时关闭，运行任务的生命周期独立于面板的显示状态。
@@ -24,7 +19,14 @@ export const useProjectRun = defineStore('projectRun', () => {
   const project = useProjectStore();
   const active = ref(null);
   const releaseResult = ref(null);
+  const releaseAutoLaunch = ref(localStorage.getItem('wam_release_auto_launch') !== 'false');
+  function setReleaseAutoLaunch(value) {
+    releaseAutoLaunch.value = value;
+    localStorage.setItem('wam_release_auto_launch', String(value));
+  }
+
   const batches = ref([]);
+  const tasksOpen = ref(false);
   const concurrency = ref(Number(localStorage.getItem('wam_install_concurrency')) || 3);
   function setConcurrency(value) {
     concurrency.value = Math.min(5, Math.max(1, Math.round(value) || 3));
@@ -34,10 +36,13 @@ export const useProjectRun = defineStore('projectRun', () => {
   async function install(task, apk, devices, previous) {
     const api = window.electronAPI;
     if (previous && !previous.file) throw new Error('无法核对原 APK，请重新选择安装文件');
+    // 设备掉线或项目切换后，仍可按本次安装时的序号、名称定位失败设备。
+    const labels = new Map(project.deviceRows.map(row => [row.device.id, row.label]));
     batches.value.unshift({
-      id: task.id, title: task.title, projectId: task.projectId, path: task.path,
+      id: task.id, rootId: previous?.rootId ?? task.id, kind: task.kind, title: task.title,
+      projectId: task.projectId, path: task.path, autoLaunch: task.autoLaunch,
       file: previous?.file, apk: { path: apk.path, packageName: apk.packageName }, started: Date.now(), concurrency: concurrency.value,
-      rows: devices.map(deviceId => ({ deviceId, stage: 'queued', percent: 0 }))
+      rows: devices.map(deviceId => ({ deviceId, label: labels.get(deviceId) || deviceId, stage: 'queued', percent: 0 }))
     });
     batches.value.length = Math.min(5, batches.value.length);
     const batch = batches.value[0];
@@ -47,32 +52,39 @@ export const useProjectRun = defineStore('projectRun', () => {
       if (file) { batch.file = file; return; }
       const row = rows.get(deviceId);
       if (!row || row.finished) return;
+      if (row.stage === 'launch' && data.stage === 'cancelled') data.stage = 'launchCancelled';
       Object.assign(row, data);
-      if (['done', 'failed', 'launchFailed', 'cancelled'].includes(row.stage)) row.finished = Date.now();
+      if (isInstallIssue(row)) row.hint = installHint(row.error, row.stage);
+      if (['done', 'failed', 'launchFailed', 'cancelled', 'launchCancelled'].includes(row.stage)) row.finished = Date.now();
     }
-    const unsubscribe = api.onInstallProgress?.(update);
-    let error;
+    let unsubscribe, error;
     try {
-      const outcomes = await api.installApk(apk.path, devices, true, apk.packageName, task.id,
+      unsubscribe = api.onInstallProgress?.(update);
+      const outcomes = await api.installApk(apk.path, devices, task.autoLaunch, apk.packageName, task.id,
         batch.concurrency, previous?.file && { ...previous.file });
-      if (Array.isArray(outcomes)) {
+      if (task.stopping || outcomes?.cancelled) {
+        batch.stopped = true;
+      } else if (Array.isArray(outcomes)) {
         for (const result of outcomes) {
           update({ runId: task.id, deviceId: result.deviceId,
-            stage: result.cancelled ? 'cancelled' : !result.success ? 'failed' : result.launched ? 'done' : 'launchFailed',
+            stage: installStage(result, task.autoLaunch),
             error: result.error || result.launchError });
         }
-      } else if (!outcomes?.cancelled) throw new Error(outcomes?.error || '未收到安装结果');
-      return outcomes;
+      } else error = outcomes?.error || '未收到安装结果';
     } catch (e) {
-      error = e.message;
-      throw e;
+      if (task.stopping) batch.stopped = true;
+      else error = e.message;
     } finally {
       unsubscribe?.();
-      batch.finished = Date.now();
-      for (const row of batch.rows) {
-        if (!row.finished) update({ runId: task.id, deviceId: row.deviceId, stage: error ? 'failed' : 'cancelled', error });
-      }
     }
+    for (const row of batch.rows) {
+      if (row.finished) continue;
+      const stage = batch.stopped ? 'cancelled' : row.stage === 'launch' ? 'launchFailed' : 'failed';
+      update({ runId: task.id, deviceId: row.deviceId, stage, error: batch.stopped ? undefined : error || '未收到设备结果，请确认设备状态' });
+    }
+    batch.finished = Date.now();
+    batch.summary = summarizeInstall(batch);
+    return batch;
   }
   const sameProject = computed(() => !!active.value &&
     active.value.projectId === project.selectedProject?.id && active.value.path === project.selectedProject?.path);
@@ -80,9 +92,9 @@ export const useProjectRun = defineStore('projectRun', () => {
     const task = active.value;
     if (!task) return '';
     if (task.stopping) return '正在停止…';
-    if (task.targetCount) return `安装并启动中 · ${task.targetCount} 台`;
+    if (task.targetCount) return `${task.autoLaunch ? '安装并启动中' : '安装中'} · ${task.targetCount} 台`;
     if (task.kind === 'release') return 'Release 打包中';
-    if (task.kind === 'apk' || task.kind === 'release-apk') return '准备安装';
+    if (task.kind === 'apk' || task.kind === 'release-apk' || task.kind === 'retry') return '准备安装';
     const phase = task.kind === 'debug' ? 'Debug 编译中' : 'Release 打包中';
     const count = project.selectedDevices.length;
     if (!sameProject.value) return phase + ' · 已切换项目，将跳过安装';
@@ -112,8 +124,10 @@ export const useProjectRun = defineStore('projectRun', () => {
   async function start(kind, { apk, onReleaseBuilt, previous, retryIds } = {}) {
     if (active.value) return;
     const selected = project.selectedProject;
+    const releaseInstall = kind === 'release-install' || kind === 'release-apk';
     active.value = {
       id: crypto.randomUUID(), kind, projectId: selected?.id, path: selected?.path,
+      autoLaunch: previous?.autoLaunch ?? (releaseInstall ? releaseAutoLaunch.value : true),
       title: selected ? projectTitle(selected) : 'APK', stopping: false, targetCount: 0
     };
     const task = active.value;
@@ -168,7 +182,7 @@ export const useProjectRun = defineStore('projectRun', () => {
           return { type: 'warning', text: '请先切回原项目再重试' };
         }
         const online = new Set(project.onlineDevices.map(device => device.id));
-        devices = previous.rows.filter(row => ['failed', 'launchFailed', 'cancelled'].includes(row.stage) &&
+        devices = previous.rows.filter(row => row.stage !== 'done' && row.finished &&
           retryIds.includes(row.deviceId)).map(row => row.deviceId);
         if (!devices.length || devices.some(id => !online.has(id))) {
           return { type: 'warning', text: '目标设备不在线，请刷新设备列表或单独重试' };
@@ -176,10 +190,21 @@ export const useProjectRun = defineStore('projectRun', () => {
       }
       if (!devices.length) return finish({ type: 'info', text: '未勾选在线设备，已跳过安装' });
       task.targetCount = devices.length;
-      if (release) release.installMessage = { type: 'info', text: `正在 ${devices.length} 台设备上安装并启动应用…` };
-      const outcomes = await install(task, apk, devices, previous);
-      if (task.stopping || outcomes.cancelled) return finish(cancelled);
-      return finish(installSummary(outcomes));
+      if (release) release.installMessage = {
+        type: 'info', text: `正在 ${devices.length} 台设备上${task.autoLaunch ? '安装并启动' : '安装'}应用…`
+      };
+      const batch = await install(task, apk, devices, previous);
+      if (release) {
+        release.installId = batch.id;
+        release.installRows = batch.rows;
+      } else if (previous && releaseResult.value?.installId === batch.rootId) {
+        // 任务记录按批次保留，Release 卡片只更新本次重试的设备，其他设备结果不变。
+        const original = releaseResult.value;
+        const updated = new Map(batch.rows.filter(row => row.stage !== 'cancelled').map(row => [row.deviceId, row]));
+        original.installRows = original.installRows.map(row => updated.get(row.deviceId) ?? row);
+        original.installMessage = summarizeInstall({ rows: original.installRows, autoLaunch: batch.autoLaunch });
+      }
+      return finish(batch.summary);
     } catch (error) {
       if (task.stopping) return finish(cancelled);
       return finish({ type: 'error', text: (task.targetCount ? '安装失败：' : '操作失败：') + error.message });
@@ -188,5 +213,6 @@ export const useProjectRun = defineStore('projectRun', () => {
     }
   }
 
-  return { active, status, sameProject, releaseResult, start, stop, batches, concurrency, setConcurrency };
+  return { active, status, sameProject, releaseResult, releaseAutoLaunch, setReleaseAutoLaunch,
+    start, stop, batches, tasksOpen, concurrency, setConcurrency };
 });

@@ -10,6 +10,9 @@ build/
 
 # WAM Cache
 .wam-cache/
+WAM-Notes/
+WAM-Notes.creating-*/
+.wam-notebook.json*
 
 # Resources (所有 resources 文件都要提交和打包)
 # resources/ 目录下的所有文件都会被 Git 跟踪并打包

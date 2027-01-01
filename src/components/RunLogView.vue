@@ -44,7 +44,7 @@
         <VerticalAlignBottomOutlined />跟随
       </button>
     </div>
-    <div ref="host" class="log-console" @pointerdown.capture="pause" @wheel.passive="wheel" @click="openLocation" />
+    <div ref="host" class="log-console" @pointerdown.left.capture="dragging = true" @wheel.passive="wheel" @click="openLocation" />
     <div v-if="!results.visible.length" class="empty-logs">
       <CodeOutlined />
       <span>{{ snapshot.rows.length ? '没有符合条件的日志' : '等待日志输出…' }}</span>
@@ -58,40 +58,38 @@
         {{ selectionCount > 1 ? '列选 ' + selectionCount + ' 行' : 'Alt + 拖动列选' }}
       </span>
       <span v-if="follow">自动跟随</span>
-      <span v-else>已暂停跟随<template v-if="pending"> · +{{ pending }} 行</template></span>
+      <span v-else>{{ selectionCount ? '选区已固定' : '已暂停跟随' }}<template v-if="pending"> · +{{ pending }} 行</template></span>
     </div>
   </section>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { message } from 'ant-design-vue';
 import {
   CodeOutlined, CopyOutlined, DownOutlined, EnterOutlined, FilterOutlined,
   PauseOutlined, SearchOutlined, UndoOutlined, UpOutlined, VerticalAlignBottomOutlined
 } from '@ant-design/icons-vue';
-import { useDeviceLogs } from '@/stores/deviceLogs';
-import { captureCrashes } from '@/utils/deviceCrashes';
-import { acceptsLog, createLogBuffer, selectLogRows } from '@/utils/runLogs';
+import { useProjectRun } from '@/stores/projectRun';
+import { useRunLogs } from '@/stores/runLogs';
+import { useLogReading } from '@/composables/useLogReading';
+import { selectLogRows } from '@/utils/runLogs';
 import { createLogViewer } from '@/utils/logViewer';
 
 const props = defineProps({ active: Boolean });
-const emit = defineEmits(['count', 'source', 'crash']);
-const deviceLogs = useDeviceLogs();
+const emit = defineEmits(['source']);
+const logs = useRunLogs();
+const run = useProjectRun();
 const host = ref();
 const search = ref();
-const buffer = createLogBuffer();
-const snapshot = shallowRef(buffer.snapshot());
+const reading = useLogReading(logs);
+const { snapshot, dragging, selectionCount, pausedBy, follow, pending } = reading;
 const query = ref('');
 const sensitive = ref(false);
 const only = ref(false);
 const source = ref('all');
 const level = ref('all');
 const wrap = ref(true);
-const pausedBy = ref(null);
-const follow = computed(() => !pausedBy.value);
-const pending = ref(0);
-const selectionCount = ref(0);
 const matchId = ref(null);
 const filtered = computed(() => query.value || level.value !== 'all' || source.value !== 'all' || only.value || sensitive.value);
 const results = computed(() => selectLogRows(snapshot.value.rows, {
@@ -100,25 +98,9 @@ const results = computed(() => selectLogRows(snapshot.value.rows, {
 const matches = computed(() => results.value.matches);
 const matchIndex = computed(() => matches.value.findIndex(match => match.id === matchId.value));
 let viewer;
-let unsubscribe;
-let timer;
 let waitingForMatch = false;
 
-function publish() {
-  clearTimeout(timer);
-  timer = null;
-  // 暂停时只更新计数。即使实时缓冲区淘汰了旧行，也不改动正在阅读的文档和选区。
-  if (follow.value) snapshot.value = buffer.snapshot();
-  pending.value = buffer.lastId - snapshot.value.lastId;
-  emit('count', buffer.size);
-}
-
-function receive(data) {
-  if (!acceptsLog(data, deviceLogs.active.monitor)) return;
-  if (data.logcatId && captureCrashes(deviceLogs.active.monitor, data.data)) emit('crash', deviceLogs.active.monitor);
-  buffer.append(data);
-  timer ??= setTimeout(publish, 75);
-}
+function endDrag() { dragging.value = false; }
 
 function openLocation(event) {
   const link = event.target.closest('.source-link');
@@ -127,13 +109,13 @@ function openLocation(event) {
 }
 
 function pause() {
-  pausedBy.value = 'user';
+  reading.pause('user');
   waitingForMatch = false;
 }
 
 function resume() {
-  pausedBy.value = null;
-  publish();
+  reading.resume();
+  viewer?.scrollTo();
 }
 
 function wheel(event) {
@@ -153,7 +135,7 @@ function reset() {
 }
 
 function clear() {
-  buffer.clear();
+  logs.clear();
   waitingForMatch = !!query.value;
   resume();
 }
@@ -199,24 +181,28 @@ async function copy() {
   }
 }
 
-watch([results, () => props.active, query, level, source, only, sensitive], ([rows, active, ...filters], previous) => {
+// 新任务从最新输出开始，避免上次查找或来源筛选隐藏打包、安装的某一阶段。
+watch(() => run.active?.id, id => { if (id) reset(); });
+
+const filters = [query, level, source, only, sensitive];
+watch(filters, () => {
+  if (selectionCount.value) viewer?.clearSelection();
+});
+watch([results, () => props.active, ...filters], ([rows, active, ...values], previous) => {
   if (!active || !viewer) return;
-  const changed = filters.some((value, i) => value !== previous[i + 2]);
+  const changed = values.some((value, i) => value !== previous[i + 2]);
   const selected = !changed && rows.matches.find(match => match.id === matchId.value) || rows.matches[0];
   // 逐字输入时，前缀可能先命中。完整关键词未命中就继续等待，手动暂停的视图始终保持不动。
   if (changed) {
     waitingForMatch = !!rows.needle && !selected && pausedBy.value !== 'user';
-    if (waitingForMatch && pausedBy.value === 'search') {
-      resume();
-      return;
-    }
+    if (!selected && pausedBy.value === 'search') reading.resume();
   }
   matchId.value = selected?.id ?? null;
   viewer.update(rows, matchId.value);
   if (!previous[1]) viewer.measure();
   if ((changed || waitingForMatch) && selected) {
     waitingForMatch = false;
-    if (follow.value) pausedBy.value = 'search';
+    if (follow.value) reading.pause('search');
     viewer.scrollTo(selected);
   } else if (follow.value) viewer.scrollTo();
 }, { flush: 'post' });
@@ -226,9 +212,6 @@ watch(wrap, value => {
   if (follow.value) viewer?.scrollTo();
 });
 
-// 停止时立即结算已接收的输出，后续旧会话的数据由 acceptsLog 丢弃。
-watch(() => deviceLogs.active.monitor?.stopping, () => { if (timer) publish(); }, { flush: 'sync' });
-
 onMounted(() => {
   viewer = createLogViewer(host.value, {
     onScroll: handleScroll, isFollowing: () => follow.value,
@@ -237,13 +220,19 @@ onMounted(() => {
       if (count) pause();
     }
   });
-  unsubscribe = window.electronAPI.onLogOutput(receive);
+  if (props.active) {
+    viewer.update(results.value, null);
+    viewer.scrollTo();
+  }
+  window.addEventListener('pointerup', endDrag, true);
+  window.addEventListener('pointercancel', endDrag, true);
+  window.addEventListener('blur', endDrag);
   window.addEventListener('keydown', shortcut);
 });
 onBeforeUnmount(() => {
-  if (typeof unsubscribe === 'function') unsubscribe();
-  else window.electronAPI.removeLogListener();
-  clearTimeout(timer);
+  window.removeEventListener('pointerup', endDrag, true);
+  window.removeEventListener('pointercancel', endDrag, true);
+  window.removeEventListener('blur', endDrag);
   window.removeEventListener('keydown', shortcut);
   viewer?.destroy();
 });
