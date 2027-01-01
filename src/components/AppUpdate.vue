@@ -37,7 +37,7 @@
           <div v-if="downloading">
             <a-progress :percent="state.percent" status="active" />
             <a-typography-text type="secondary">
-              {{ state.percent === 100 ? '正在校验更新包…' : state.received ? '已下载 ' + size(state.received) : '正在连接 GitHub…' }}
+              {{ transferText }}
             </a-typography-text>
           </div>
           <a-typography-text v-if="!release.size || !state.packaged" type="secondary">
@@ -98,6 +98,12 @@ const release = computed(() => state.value.release);
 const busy = computed(() => !!state.value.active);
 const checking = computed(() => state.value.active === 'check');
 const size = bytes => bytes < 1024 * 1024 ? (bytes / 1024).toFixed(1) + ' KB' : (bytes / 1024 / 1024).toFixed(1) + ' MB';
+const transferText = computed(() => {
+  const { percent, received, speed } = state.value;
+  if (percent === 100) return '正在校验更新包…';
+  if (!received) return '正在连接 GitHub…';
+  return '已下载 ' + size(received) + (speed ? ' · ' + size(speed) + '/s' : '');
+});
 const downloading = computed(() => state.value.active === 'download');
 const badge = computed(() => !!release.value && (state.value.path || skipped.value !== release.value.version));
 const edition = computed(() => !state.value.packaged ? '开发模式' : state.value.portable ? '便携版' : '安装版');

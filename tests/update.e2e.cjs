@@ -19,7 +19,7 @@ let win;
 const evaluate = script => win.webContents.executeJavaScript(script, true);
 const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
 async function wait(expression) {
-  const deadline = Date.now() + 12000;
+  const deadline = Date.now() + 30000;
   while (Date.now() < deadline) {
     if (await evaluate('!!(' + expression + ')')) return;
     await delay(50);
@@ -47,7 +47,8 @@ async function test() {
   win.webContents.on('paint', () => {});
   win.webContents.ipc.handle('get-adb-devices', () => ({ success: true, devices: [] }));
   win.webContents.ipc.handle('robot-notes', () => ({ success: true, result: { notes: {} } }));
-  const bytes = Buffer.alloc(1024 * 1024, 'W');
+  const bytes = Buffer.alloc(9 * 1024 * 1024, 'W');
+  const offsets = new Set();
   let checks = 0, launched, offline = false;
   const release = {
     tag_name: 'v1.1.0',
@@ -59,15 +60,18 @@ async function test() {
     window: win, entry, portableDir: folder, notebookDirty: () => false,
     app: { isPackaged: true, getVersion: () => '1.1.0-rc.1',
       relaunch: ({ execPath }) => { launched = execPath; }, quit: () => {} },
-    request: async (address, signal) => {
+    request: async (address, signal, start, end) => {
       if (!address.endsWith('.exe')) {
         checks++;
         return Readable.from([Buffer.from(JSON.stringify(release))]);
       }
+      offsets.add(start);
       return (async function* () {
-        yield bytes.subarray(0, 4096);
-        await delay(800, null, { signal });
-        yield bytes.subarray(4096);
+        yield bytes.subarray(start, start + 4096);
+        await delay(1200, null, { signal });
+        yield bytes.subarray(start + 4096, start + 300000);
+        await delay(750, null, { signal });
+        yield bytes.subarray(start + 300000, end);
       })();
     }
   });
@@ -97,6 +101,8 @@ async function test() {
   assert.ok(fs.readdirSync(folder).every(name => !/\.(part|exe)$/.test(name)));
   await click('.update-download');
   await wait('document.querySelector(".update-dialog .ant-progress")');
+  await wait('document.querySelector(".update-dialog").innerText.includes("MB/s") || document.querySelector(".update-dialog").innerText.includes("KB/s")');
+  assert.equal(offsets.size, 4);
   await click('.update-actions .ant-btn-primary');
   await wait('document.querySelector(".update-notice")');
   await capture('notice-compact', '.update-notice');
@@ -131,7 +137,7 @@ async function test() {
 }
 app.whenReady().then(test).then(() => app.exit(0)).catch(async error => {
   console.error(error);
-  if (win) console.error(await evaluate('document.body.innerText.slice(-500)').catch(() => ''));
+  if (win && !win.isDestroyed()) console.error(await evaluate('document.body.innerText.slice(-500)').catch(() => ''));
   app.exit(1);
 });
-setTimeout(() => app.exit(2), 60000);
+setTimeout(() => app.exit(2), 180000);

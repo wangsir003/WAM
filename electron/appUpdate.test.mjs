@@ -6,6 +6,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { assetName, checkUpdate, downloadUpdate, newerStable, parseRelease, releases, verifiedFile } from './appUpdate.mjs';
 import { githubRequest, registerAppUpdate } from './appUpdateIpc.mjs';
 
@@ -120,6 +121,114 @@ test('resume a broken connection using the next GitHub endpoint without rewritin
   const path = await downloadUpdate({ folder, release: info, request, signal: new AbortController().signal, progress: () => {} });
   assert.deepEqual(calls, [['https://api.github.com/repos/wangsir003/WAM/releases/assets/1234', 0], [release.url, 7]]);
   assert.deepEqual(await readFile(path), bytes);
+});
+
+function multiPart() {
+  const size = 8 * 1024 * 1024 + 3;
+  const bytes = Buffer.alloc(size);
+  for (let i = 0; i < 4; i++) bytes.fill(65 + i, Math.floor(size * i / 4), Math.floor(size * (i + 1) / 4));
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  return { bytes, info: { ...release, size, hash } };
+}
+
+test('parallel download writes out of order and resumes only the failed range', async t => {
+  const folder = await directory(t);
+  const { bytes, info } = multiPart();
+  const ranges = [], totals = [];
+  let concurrent = 0;
+  let peak = 0;
+  async function* request(_url, signal, start, end, size) {
+    ranges.push([start, end]);
+    assert.equal(size, bytes.length);
+    peak = Math.max(peak, ++concurrent);
+    try {
+      await delay(start === 0 ? 25 : 2, null, { signal });
+      if (start === Math.floor(size / 4)) {
+        yield bytes.subarray(start, start + 128);
+        throw new Error('disconnected');
+      }
+      yield bytes.subarray(start, end);
+    } finally {
+      concurrent--;
+    }
+  }
+  const path = await downloadUpdate({ folder, release: info, request, signal: new AbortController().signal,
+    progress: (_, received) => totals.push(received) });
+  assert.equal(peak, 4);
+  assert.equal(ranges.length, 5);
+  assert.deepEqual(ranges[4], [Math.floor(info.size / 4) + 128, Math.floor(info.size / 2)]);
+  assert.deepEqual(totals, [...totals].sort((a, b) => a - b));
+  assert.equal(totals.at(-1), info.size);
+  assert.equal(await verifiedFile(path, info), true);
+});
+
+test('unsupported ranges cancel pending workers before restarting in single stream mode', async t => {
+  const folder = await directory(t);
+  const { bytes, info } = multiPart();
+  let active = 0, singles = 0;
+  async function* request(_url, signal, start, end) {
+    if (end === undefined) {
+      assert.equal(active, 0);
+      assert.equal(start, 0);
+      singles++;
+      yield bytes;
+      return;
+    }
+    active++;
+    try {
+      if (start === 0) {
+        await delay(15);
+        throw Object.assign(new Error('range unsupported'), { code: 'NO_RANGE' });
+      }
+      yield bytes.subarray(start, start + 100);
+      await delay(3000, null, { signal });
+    } finally {
+      active--;
+    }
+  }
+  const path = await downloadUpdate({ folder, release: info, request, signal: new AbortController().signal, progress() {} });
+  assert.equal(singles, 1);
+  assert.equal(await verifiedFile(path, info), true);
+  assert.deepEqual(await readdir(folder), [info.name]);
+});
+
+test('cancelling parallel downloads aborts all requests and removes temporary bytes', async t => {
+  const folder = await directory(t);
+  const { bytes, info } = multiPart();
+  const controller = new AbortController();
+  let closed = 0;
+  async function* request(_url, signal, start) {
+    try {
+      yield bytes.subarray(start, start + 256);
+      await delay(3000, null, { signal });
+    } finally {
+      closed++;
+    }
+  }
+  await assert.rejects(downloadUpdate({ folder, release: info, request, signal: controller.signal,
+    progress: () => controller.abort() }), { name: 'AbortError' });
+  assert.equal(closed, 4);
+  assert.deepEqual(await readdir(folder), []);
+});
+
+test('HTTP byte ranges require a matching status, start, end and total', async () => {
+  for (const [statusCode, header, failure] of [[200, '', /分段/], [206, 'bytes 0-10/20', /位置/],
+    [206, 'bytes 0-9/21', /位置/], [206, 'bytes 0-9/20', null]]) {
+    const req = new EventEmitter();
+    const headers = {};
+    req.setHeader = (k, v) => { headers[k] = v; };
+    req.abort = () => req.emit('close');
+    req.end = () => {
+      const response = Readable.from([bytes.subarray(0, 10)]);
+      Object.assign(response, { statusCode, headers: { 'content-range': header } });
+      response.once('end', () => req.emit('close'));
+      req.emit('response', response);
+    };
+    const result = githubRequest({ request: () => req }, release.url, new AbortController().signal, 0, 10, 20);
+    assert.equal(headers.Range, 'bytes=0-9');
+    if (failure) await assert.rejects(result, failure);
+    else for await (const chunk of await result) assert.deepEqual(chunk, bytes.subarray(0, 10));
+  }
 });
 
 test('IPC blocks subframes, wrong entry URLs, arbitrary file launches and tampered downloads', async t => {

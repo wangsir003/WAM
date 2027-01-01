@@ -84,24 +84,70 @@ async function publishFile(temp, path) {
   return path;
 }
 
-// 中途断线时换用另一个 GitHub 入口，从已写入的位置继续。任何一路都必须通过同一份摘要校验。
-async function* downloadChunks(request, release, signal) {
-  const urls = [release.apiUrl, release.url, release.apiUrl || release.url].filter(Boolean);
-  let offset = 0;
-  for (const url of urls) {
+// 每段只重试自己未完成的字节。即使其中一路连接中断，也不需要重下其他段。
+async function* downloadChunks(request, release, signal, offset, end) {
+  const urls = [release.apiUrl, release.url].filter(Boolean);
+  const limit = end ?? release.size;
+  let failures = 0;
+  for (let attempt = 0; attempt < 12 && failures < 3; attempt++) {
+    const before = offset;
     signal.throwIfAborted();
     try {
-      const stream = await request(url, signal, offset);
+      const stream = await request(urls[attempt % urls.length], signal, offset, end, release.size);
       for await (const chunk of stream) {
         offset += chunk.length;
+        if (offset > limit) throw new RangeError('更新包大小异常，请重新下载');
         yield chunk;
       }
-    } catch {
+    } catch (error) {
       signal.throwIfAborted();
+      if (error.code === 'NO_RANGE' || error instanceof RangeError) throw error;
     }
-    if (offset === release.size) return;
+    if (offset === limit) return;
+    failures = before === offset ? failures + 1 : 0;
   }
   throw new Error('下载连接中断，请重试或从 GitHub 发布页下载。');
+}
+
+async function receive(output, { request, release, signal, progress }, count) {
+  const group = new AbortController();
+  const cancel = () => group.abort(signal.reason);
+  signal.throwIfAborted();
+  signal.addEventListener('abort', cancel, { once: true });
+  let received = 0;
+  let percent = -1;
+  let lastProgress = 0;
+  async function part(index) {
+    let offset = Math.floor(release.size * index / count);
+    const end = count > 1 ? Math.floor(release.size * (index + 1) / count) : undefined;
+    for await (const chunk of downloadChunks(request, release, group.signal, offset, end)) {
+      group.signal.throwIfAborted();
+      let written = 0;
+      while (written < chunk.length) {
+        const { bytesWritten } = await output.write(chunk, written, chunk.length - written, offset + written);
+        if (!bytesWritten) throw new Error('无法写入更新包');
+        written += bytesWritten;
+      }
+      offset += written;
+      received += written;
+      const next = Math.floor(received * 100 / release.size);
+      if (next > percent || Date.now() - lastProgress >= 500) {
+        lastProgress = Date.now();
+        percent = next;
+        progress(next, received);
+      }
+    }
+  }
+
+  const workers = Array.from({ length: count }, (_, i) => part(i));
+  try {
+    await Promise.all(workers);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    group.abort();
+    // 文件关闭或单路重试前，等待所有在途写操作真正结束。
+    await Promise.allSettled(workers);
+  }
 }
 
 export async function downloadUpdate({ request, release, folder, signal, progress }) {
@@ -109,33 +155,24 @@ export async function downloadUpdate({ request, release, folder, signal, progres
   if (await verifiedFile(path, release, signal)) return path;
   signal.throwIfAborted();
   const temp = join(folder, `.wam-${randomUUID()}.part`);
-  const hash = createHash('sha256');
-  let received = 0;
-  let percent = -1;
-  let lastProgress = 0;
+  const options = { request, release, signal, progress };
   const output = await open(temp, 'wx');
   try {
     try {
-      for await (const chunk of downloadChunks(request, release, signal)) {
-        signal.throwIfAborted();
-        received += chunk.length;
-        if (received > release.size) throw new Error('更新包大小异常，请重新下载');
-        await output.writeFile(chunk);
-        hash.update(chunk);
-        const next = Math.floor(received * 100 / release.size);
-        if (next > percent || Date.now() - lastProgress >= 500) {
-          lastProgress = Date.now();
-          percent = next;
-          progress(next, received);
-        }
-      }
+      await receive(output, options, release.size >= 8 * 1024 * 1024 ? 4 : 1);
+    } catch (error) {
+      if (error.code !== 'NO_RANGE' || signal.aborted) throw error;
+      await output.truncate(0);
+      progress(0, 0);
+      await receive(output, options, 1);
     } finally {
       await output.close();
     }
     signal.throwIfAborted();
-    if (received !== release.size || hash.digest('hex') !== release.hash) {
+    if (!await verifiedFile(temp, release, signal)) {
       throw new Error('更新包校验失败，已丢弃，请重新下载');
     }
+    signal.throwIfAborted();
     try {
       return await publishFile(temp, path);
     } catch (error) {
